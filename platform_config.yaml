@@ -1,0 +1,30 @@
+platform:
+  base_http_url: "http://localhost:8080"
+  base_ws_url: "ws://localhost:8080/ws/chat"
+  channel_name: "demo_channel"
+  room_name: "demo_channel"
+
+auth:
+  mode: "bearer_token"
+  header_name: "Authorization"
+  token_prefix: "Bearer "
+
+presence:
+  enabled: true
+  heartbeat_interval_seconds: 60
+  resolve_stream_before_start: true
+  stop_when_offline: false
+
+chat:
+  enabled: true
+  send_interval_seconds: 30
+  canned_messages:
+    - "hello"
+    - "nice stream"
+    - "great demo"
+
+runtime:
+  concurrent_accounts_limit: 20
+  log_level: "INFO"
+  retry_base_seconds: 2
+  retry_max_seconds: 60

@@ -1,0 +1,18 @@
+[
+  {
+    "username": "viewer01",
+    "access_token": "token-1",
+    "refresh_token": "",
+    "session_cookie": "",
+    "device_id": "device-1",
+    "enabled": true
+  },
+  {
+    "username": "viewer02",
+    "access_token": "token-2",
+    "refresh_token": "",
+    "session_cookie": "",
+    "device_id": "device-2",
+    "enabled": true
+  }
+]
