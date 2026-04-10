@@ -1,0 +1,29 @@
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+
+@dataclass
+class MockState:
+    valid_tokens: dict[str, str] = field(default_factory=dict)
+    channels: dict[str, dict] = field(default_factory=dict)
+    stream_live: bool = True
+    heartbeats: dict[str, int] = field(default_factory=lambda: defaultdict(int))
+    room_members: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    chat_messages: list[dict] = field(default_factory=list)
+
+
+def build_default_state() -> MockState:
+    state = MockState()
+    state.valid_tokens = {
+        "viewer01": "token-1",
+        "viewer02": "token-2",
+        "viewer03": "token-3",
+    }
+    state.channels = {
+        "demo_channel": {
+            "channel_id": "channel-demo-1",
+            "channel_name": "demo_channel",
+            "room_name": "demo_channel",
+        }
+    }
+    return state
