@@ -25,7 +25,11 @@ async def ws_chat(request: web.Request) -> web.WebSocketResponse:
         if ptype == "auth":
             candidate = payload.get("username", "")
             token = payload.get("token", "")
-            if state.valid_tokens.get(candidate) != token:
+            valid = (
+                state.valid_tokens.get(candidate) == token
+                or state.valid_cookies.get(candidate) == token
+            )
+            if not valid:
                 await ws.send_json({"type": "auth_error"})
                 await ws.close()
                 break

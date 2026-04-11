@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "twitch-compatible-presence-chat"
 version = "0.1.0"
@@ -19,6 +23,9 @@ dev = [
   "black>=24.0",
 ]
 
+[tool.setuptools.packages.find]
+include = ["app*", "mock_server*"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
@@ -28,7 +35,6 @@ line-length = 100
 
 [tool.ruff]
 line-length = 100
-
 target-version = "py312"
 
 [tool.ruff.lint]

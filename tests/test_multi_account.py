@@ -17,12 +17,26 @@ async def test_multi_account_startup(running_mock_server):
             },
             "presence": {"heartbeat_interval_seconds": 1},
             "chat": {"enabled": True, "send_interval_seconds": 1, "canned_messages": ["hello"]},
-            "runtime": {"retry_base_seconds": 0.1, "retry_max_seconds": 1, "concurrent_accounts_limit": 5},
+            "runtime": {
+                "retry_base_seconds": 0.1,
+                "retry_max_seconds": 1,
+                "concurrent_accounts_limit": 5,
+            },
         }
     )
 
-    a1 = AccountRuntime(AccountConfig(username="viewer01", access_token="token-1"), cfg, HttpPlatformClient(running_mock_server["http"]))
-    a2 = AccountRuntime(AccountConfig(username="viewer02", access_token="token-2"), cfg, HttpPlatformClient(running_mock_server["http"]))
+    account1 = AccountConfig(username="viewer01", access_token="token-1")
+    account2 = AccountConfig(username="viewer02", access_token="token-2")
+    a1 = AccountRuntime(
+        account1,
+        cfg,
+        HttpPlatformClient(running_mock_server["http"], account1, cfg.auth, cfg.platform.endpoints),
+    )
+    a2 = AccountRuntime(
+        account2,
+        cfg,
+        HttpPlatformClient(running_mock_server["http"], account2, cfg.auth, cfg.platform.endpoints),
+    )
 
     stop = asyncio.Event()
     t1 = asyncio.create_task(a1.run(stop))
