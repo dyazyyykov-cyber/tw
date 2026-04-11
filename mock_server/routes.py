@@ -27,6 +27,9 @@ def _is_authorized(request: web.Request, state: MockState) -> bool:
 
     header_token = _token_from_headers(request)
     cookie_token = _token_from_cookie(request)
+    state.auth_validate_events.append(
+        {"username": username, "header_token": header_token, "cookie_token": cookie_token}
+    )
     return (
         state.valid_tokens.get(username) == header_token
         or state.valid_cookies.get(username) == cookie_token
@@ -51,7 +54,11 @@ async def auth_refresh(request: web.Request) -> web.Response:
     username = _username(request)
     if username and username in state.valid_tokens:
         state.valid_tokens[username] = access_token
-    return web.json_response({"ok": True, "access_token": access_token})
+    session_cookie = state.valid_cookies.get(username) if username else None
+    body = {"ok": True, "access_token": access_token}
+    if session_cookie:
+        body["session_cookie"] = session_cookie
+    return web.json_response(body)
 
 
 async def get_channel(request: web.Request) -> web.Response:

@@ -18,6 +18,7 @@ Browserless, asyncio-first, multi-account runtime for Twitch-compatible platform
 - `AccountRuntime` owns one `HttpPlatformClient` with one persistent `aiohttp.ClientSession`.
 - Presence and chat loops run concurrently per account.
 - One account failure is logged and isolated from others.
+- Runtime shutdown is deterministic: stop signal cancels/joins account tasks, closes websocket chat, and closes per-account HTTP session.
 
 ### Boundaries
 - `app/clients/platform_client.py` contains all HTTP contract wiring:
@@ -27,6 +28,13 @@ Browserless, asyncio-first, multi-account runtime for Twitch-compatible platform
   - heartbeat post
 - `app/clients/chat_client.py` isolates chat frame encoding/decoding via `ChatProtocol`.
 - `mock_server/` mirrors the same contract for local testing.
+
+### Chat protocol behavior
+- Chat protocol framing is fully configurable via `chat.protocol` (field names + type names).
+- Auth ACK is validated explicitly (`auth_ok_type`).
+- Join ACK is validated explicitly (`join_ok_type` + room match).
+- Malformed auth/join responses raise clear runtime errors and trigger reconnect.
+- Incoming non-message payloads are ignored; malformed message payloads are logged defensively.
 
 ## Config
 
@@ -42,10 +50,19 @@ Each account supports:
 ### `platform_config.yaml`
 Key sections:
 - `platform.endpoints`: all HTTP endpoint paths.
-- `auth`: mode/header/prefix/cookie behavior.
+- `auth`: mode/header/prefix/cookie behavior (`bearer_token` and `cookie` supported).
 - `presence`: heartbeat intervals and offline behavior.
 - `chat.protocol`: websocket field names + message type names.
 - `runtime`: concurrency + reconnect backoff.
+
+## Auth + session lifecycle
+- Each account keeps its own persistent `aiohttp` session for the full runtime lifecycle (`open()` to `close()`).
+- Bootstrap sequence:
+  1. validate current auth;
+  2. on failure, try refresh token if available;
+  3. update access token and optional session cookie from refresh response;
+  4. re-validate with refreshed auth state.
+- Cookie mode reuses per-account cookie jar and websocket token source from `session_cookie`.
 
 ## Local run
 
@@ -82,7 +99,9 @@ Starts both mock server and app.
 - HTTP contracts: `app/clients/platform_client.py`
 - Chat frame mapping: `app/clients/chat_client.py`
 - Environment values: `platform_config.yaml`
-- Local parity tests/mock API: `mock_server/routes.py`, `mock_server/ws_chat.py`
+- Chat runtime + shutdown behavior: `app/services/chat_service.py`
+- Account lifecycle orchestration: `app/services/account_runtime.py`
+- Local parity tests/mock API: `mock_server/routes.py`, `mock_server/ws_chat.py`, `tests/`
 
 ## Notes
 - No browser automation, Selenium, Playwright, Puppeteer, OCR, points, raids, drops, or gamification features are included.

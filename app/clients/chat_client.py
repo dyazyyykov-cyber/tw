@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from json import JSONDecodeError
 
 import websockets
 from websockets.asyncio.client import ClientConnection
@@ -40,14 +41,52 @@ class ChatProtocol:
         )
 
     def decode(self, raw: str) -> dict:
-        return json.loads(raw)
+        try:
+            payload = json.loads(raw)
+        except JSONDecodeError as exc:
+            raise RuntimeError(f"chat payload is not valid JSON: {raw[:200]}") from exc
+        if not isinstance(payload, dict):
+            raise RuntimeError(f"chat payload must be an object, got {type(payload).__name__}")
+        return payload
 
     def is_auth_ok(self, payload: dict) -> bool:
         return payload.get(self.settings.type_field) == self.settings.auth_ok_type
 
+    def is_join_ok(self, payload: dict) -> bool:
+        return payload.get(self.settings.type_field) == self.settings.join_ok_type
+
+    def validate_auth_ack(self, payload: dict) -> None:
+        ptype = payload.get(self.settings.type_field)
+        if ptype != self.settings.auth_ok_type:
+            raise RuntimeError(
+                f"chat auth ack rejected: expected={self.settings.auth_ok_type} got={ptype}"
+            )
+
+    def validate_join_ack(self, payload: dict, room: str) -> None:
+        ptype = payload.get(self.settings.type_field)
+        if ptype != self.settings.join_ok_type:
+            raise RuntimeError(
+                f"chat join ack rejected: expected={self.settings.join_ok_type} got={ptype}"
+            )
+        ack_room = payload.get(self.settings.room_field)
+        if ack_room != room:
+            raise RuntimeError(f"chat join ack room mismatch: expected={room} got={ack_room}")
+
     def parse_chat_message(self, payload: dict) -> ChatMessage | None:
         if payload.get(self.settings.type_field) != self.settings.message_type:
             return None
+        missing = [
+            field
+            for field in (
+                self.settings.username_field,
+                self.settings.room_field,
+                self.settings.text_field,
+            )
+            if field not in payload
+        ]
+        if missing:
+            missing_fields = ", ".join(missing)
+            raise RuntimeError(f"chat message payload missing required fields: {missing_fields}")
         return ChatMessage(
             username=str(payload[self.settings.username_field]),
             room=str(payload[self.settings.room_field]),
@@ -89,9 +128,20 @@ class ChatClient:
                 break
             yield self.protocol.decode(raw)
 
+    async def recv_payload(self, timeout: float = 0.5) -> dict | None:
+        conn = self._require_conn()
+        try:
+            raw = await asyncio.wait_for(conn.recv(), timeout=timeout)
+        except TimeoutError:
+            return None
+        except websockets.ConnectionClosed:
+            raise
+        return self.protocol.decode(raw)
+
     async def close(self) -> None:
         if self._conn:
             await self._conn.close()
+            await self._conn.wait_closed()
 
     async def wait_for_ack(self, timeout: float = 5) -> dict:
         conn = self._require_conn()
