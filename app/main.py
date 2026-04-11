@@ -10,7 +10,9 @@ from app.utils.signals import install_signal_handlers
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Twitch-compatible multi-account presence+chat runtime")
+    parser = argparse.ArgumentParser(
+        description="Twitch-compatible multi-account presence+chat runtime"
+    )
     parser.add_argument("--accounts", default="accounts.json")
     parser.add_argument("--config", default="platform_config.yaml")
     return parser.parse_args()

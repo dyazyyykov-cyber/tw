@@ -18,13 +18,22 @@ class Launcher:
 
     async def _run_account(self, account: AccountConfig, stop_event: asyncio.Event) -> None:
         async with self._sem:
-            client = HttpPlatformClient(str(self.config.platform.base_http_url))
+            client = HttpPlatformClient(
+                base_http_url=str(self.config.platform.base_http_url),
+                account=account,
+                auth=self.config.auth,
+                endpoints=self.config.platform.endpoints,
+            )
             runtime = AccountRuntime(account, self.config, client)
             try:
                 await runtime.run(stop_event)
             except Exception as exc:  # noqa: BLE001
-                self.logger.exception("Account runtime crashed: %s", exc, extra={"account": account.username})
+                self.logger.exception(
+                    "Account runtime crashed: %s", exc, extra={"account": account.username}
+                )
 
     async def run(self, stop_event: asyncio.Event) -> None:
-        tasks = [asyncio.create_task(self._run_account(account, stop_event)) for account in self.accounts]
+        tasks = [
+            asyncio.create_task(self._run_account(account, stop_event)) for account in self.accounts
+        ]
         await asyncio.gather(*tasks)

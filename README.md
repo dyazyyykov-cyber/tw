@@ -1,76 +1,89 @@
 # Twitch-Compatible Presence + Chat Runtime
 
-> Minimal rewrite inspired by concepts in `rdavydov/Twitch-Channel-Points-Miner-v2`, focused only on **multi-account session bootstrap, presence heartbeat, and chat**.
+Browserless, asyncio-first, multi-account runtime for Twitch-compatible platforms.
 
-## Note about reference repo access
-Network access to GitHub may be blocked in some environments. This repository includes TODO comments only where endpoint naming may require alignment after direct inspection.
-
-## What this project is
-A clean, browserless, asyncio-first client for running multiple real Twitch-like accounts concurrently:
-- session bootstrap/auth validation
-- live channel/stream resolution
-- minute-watched heartbeat loop
-- websocket chat auth/join/send/receive
-- per-account isolation + reconnection
-
-## What was intentionally removed
-- channel points, drops, raids, predictions
-- bonus clicks and any gamification logic
-- webdriver/selenium/playwright/puppeteer/OCR
-- third-party integrations (Discord/Telegram/etc)
-- broad settings matrix from large automation tools
+## What it does
+- Runs many accounts concurrently with strict per-account isolation.
+- Bootstraps sessions over HTTP using token or cookie auth.
+- Resolves channel + stream metadata.
+- Sends minute-watched style heartbeats.
+- Connects websocket chat (auth/join/send/receive).
+- Auto-reconnects for presence and chat loops.
+- Ships with a local mock backend + tests + docker-compose flow.
 
 ## Architecture
-- `PlatformClient` interface isolates transport behavior.
-- `HttpPlatformClient` hits Twitch-compatible HTTP endpoints.
-- `MockPlatformClient` enables in-memory tests.
-- Each `AccountRuntime` runs independently with `PresenceService` + `ChatService`.
-- `Launcher` supervises many accounts and isolates failures.
 
-## Folder structure
-- `app/` runtime and services
-- `mock_server/` local Twitch-compatible backend simulator
-- `tests/` pytest coverage for config, presence, chat, and multi-account behavior
+### Runtime model
+- `Launcher` creates one `AccountRuntime` per enabled account.
+- `AccountRuntime` owns one `HttpPlatformClient` with one persistent `aiohttp.ClientSession`.
+- Presence and chat loops run concurrently per account.
+- One account failure is logged and isolated from others.
+
+### Boundaries
+- `app/clients/platform_client.py` contains all HTTP contract wiring:
+  - auth bootstrap/refresh/validate
+  - channel lookup
+  - stream lookup
+  - heartbeat post
+- `app/clients/chat_client.py` isolates chat frame encoding/decoding via `ChatProtocol`.
+- `mock_server/` mirrors the same contract for local testing.
 
 ## Config
+
 ### `accounts.json`
-Contains multiple real account sessions (`username`, `access_token`, optional refresh/cookie/device id, `enabled`).
+Each account supports:
+- `username`
+- `access_token`
+- `refresh_token` (optional)
+- `session_cookie` (optional)
+- `device_id` (optional)
+- `enabled`
 
 ### `platform_config.yaml`
-Contains platform URLs, auth style, heartbeat/retry settings, and canned chat messages.
+Key sections:
+- `platform.endpoints`: all HTTP endpoint paths.
+- `auth`: mode/header/prefix/cookie behavior.
+- `presence`: heartbeat intervals and offline behavior.
+- `chat.protocol`: websocket field names + message type names.
+- `runtime`: concurrency + reconnect backoff.
 
-## Local development
+## Local run
+
 ```bash
 make install
 make test
+```
+
+Start mock server:
+```bash
 make mock
-# in another shell
+```
+
+Start app in another shell:
+```bash
 make app
 ```
 
-## Docker compose dev
+## Docker compose
+
 ```bash
 make dev
 ```
+
 Starts both mock server and app.
 
-## Running 2+ real accounts
-1. Edit `accounts.json` with real per-account session data.
-2. Point `platform.base_http_url` and `platform.base_ws_url` to your backend.
-3. Run `python -m app.main --accounts accounts.json --config platform_config.yaml`.
+## Multi-account flow
+1. Add real sessions to `accounts.json`.
+2. Point `platform.base_http_url` / `platform.base_ws_url` at your backend.
+3. Tune endpoint paths and chat protocol fields in `platform_config.yaml`.
+4. Run `python -m app.main --accounts accounts.json --config platform_config.yaml`.
 
-## Where to change endpoint paths for real backend
-- `app/clients/platform_client.py`
-  - `validate_session()`
-  - `resolve_channel()`
-  - `resolve_stream()`
-  - `send_heartbeat()`
-- `app/clients/chat_client.py`
-  - websocket message envelope fields for auth/join/send
-- `mock_server/routes.py` and `mock_server/ws_chat.py`
-  - keep test backend aligned with your production contract
+## Files to edit when wiring a real backend
+- HTTP contracts: `app/clients/platform_client.py`
+- Chat frame mapping: `app/clients/chat_client.py`
+- Environment values: `platform_config.yaml`
+- Local parity tests/mock API: `mock_server/routes.py`, `mock_server/ws_chat.py`
 
-## Troubleshooting
-- **401 unauthorized**: verify `Authorization` and `X-Username` formatting.
-- **No chat messages**: check WS URL and room name.
-- **Reconnect loops**: tune retry fields in `platform_config.yaml`.
+## Notes
+- No browser automation, Selenium, Playwright, Puppeteer, OCR, points, raids, drops, or gamification features are included.
+- Designed for lightweight long-running runtime behavior and easy endpoint adaptation.

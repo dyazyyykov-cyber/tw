@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 @dataclass
 class MockState:
     valid_tokens: dict[str, str] = field(default_factory=dict)
+    valid_cookies: dict[str, str] = field(default_factory=dict)
+    refresh_tokens: dict[str, str] = field(default_factory=dict)
     channels: dict[str, dict] = field(default_factory=dict)
     stream_live: bool = True
     heartbeats: dict[str, int] = field(default_factory=lambda: defaultdict(int))
@@ -18,6 +20,15 @@ def build_default_state() -> MockState:
         "viewer01": "token-1",
         "viewer02": "token-2",
         "viewer03": "token-3",
+    }
+    state.valid_cookies = {
+        "viewer01": "cookie-1",
+        "viewer02": "cookie-2",
+        "viewer03": "cookie-3",
+    }
+    state.refresh_tokens = {
+        "refresh-1": "token-1",
+        "refresh-2": "token-2",
     }
     state.channels = {
         "demo_channel": {

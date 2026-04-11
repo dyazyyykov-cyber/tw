@@ -6,10 +6,12 @@ from app.config import load_accounts, load_platform_config
 def test_load_config(tmp_path):
     accounts = tmp_path / "accounts.json"
     accounts.write_text(
-        json.dumps([
-            {"username": "a", "access_token": "t", "enabled": True},
-            {"username": "b", "access_token": "t2", "enabled": False},
-        ])
+        json.dumps(
+            [
+                {"username": "a", "access_token": "t", "enabled": True},
+                {"username": "b", "access_token": "t2", "enabled": False},
+            ]
+        )
     )
     cfg = tmp_path / "cfg.yaml"
     cfg.write_text(
