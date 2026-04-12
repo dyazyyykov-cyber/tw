@@ -12,6 +12,9 @@ It keeps one isolated runtime per account, one persistent HTTP session per accou
   - `refresh_token=<account refresh token>`
   - `client_id=<platform client id>`
 - After refresh, access token and cookie state are rebuilt on the existing account session.
+- Validation is mode-aware:
+  - `bearer_token` mode requires `access_token` or `refresh_token`
+  - `cookie` mode requires `session_cookie`
 
 ### 2) Required request headers
 Per account session runtime sends Twitch-style headers on every HTTP request:
@@ -44,6 +47,7 @@ Spade payload is sent as list with Twitch event shape:
 - optional game properties when available: `game`, `game_id`
 
 If GQL/spade receives `401`, the same account runtime performs refresh and retries once on its persistent session.
+HTTP response parsing is robust to JSON and non-JSON responses (plain text, HTML, and empty bodies) so status/error diagnostics are preserved.
 
 ### 5) IRC-over-WebSocket chat behavior
 - handshake: `PASS`, `NICK`, `CAP REQ`
@@ -61,6 +65,7 @@ If GQL/spade receives `401`, the same account runtime performs refresh and retri
 - one persistent aiohttp session per account
 - per-account chat reconnect backoff
 - deterministic shutdown: task cancellation + websocket close + HTTP close
+- stop-aware timers for presence, reconnect backoff, and chat scheduler (no long sleep lag on shutdown)
 - account isolation (auth/session state stays per account)
 
 ## Mock backend
@@ -103,6 +108,12 @@ python -m pip install -e ".[dev]"
 - `auth.client_version_header_name`
 - `auth.client_version`
 - `auth.user_agent`
+
+And in each account object (`accounts.json`):
+- `username`
+- `access_token` (or `refresh_token`) in bearer mode
+- `session_cookie` in cookie mode
+- optional: `refresh_token`, `device_id`, `enabled`
 
 ## If your clone differs slightly
 Edit only these files:

@@ -8,6 +8,7 @@ from app.config import PlatformConfig
 from app.models.account import AccountConfig
 from app.models.runtime import AccountRuntimeState
 from app.services.message_scheduler import MessageScheduler
+from app.utils.asyncio_utils import wait_for_stop_or_timeout
 from app.utils.backoff import ExponentialBackoff
 
 
@@ -50,7 +51,9 @@ class ChatService:
                     return
                 delay = backoff.next_delay()
                 self.logger.warning("chat failure; reconnect in %.1fs: %s", delay, exc)
-                await asyncio.sleep(delay)
+                should_stop = await wait_for_stop_or_timeout(stop_event, delay)
+                if should_stop:
+                    return
             finally:
                 state.connected_chat = False
                 await client.close()

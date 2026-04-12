@@ -6,6 +6,7 @@ from app.config import PlatformConfig
 from app.models.account import AccountConfig
 from app.models.runtime import AccountRuntimeState
 from app.services.chat_service import ChatService
+from app.services.message_scheduler import MessageScheduler
 
 
 def test_chat_irc_connect_join_send(running_mock_server):
@@ -158,3 +159,20 @@ def test_chat_client_ignores_malformed_irc_line():
     raw = "not-valid\r\n@badge-info=;badges= :nick!nick@localhost PRIVMSG #room :hi\r\n"
     envelopes = ChatClient._decode_irc_messages(raw)
     assert any(env.command == "PRIVMSG" for env in envelopes)
+
+
+def test_message_scheduler_stops_without_waiting_full_interval():
+    async def scenario():
+        scheduler = MessageScheduler(["hello"], interval_seconds=30)
+        stop = asyncio.Event()
+        agen = scheduler.run(stop)
+        first = await agen.__anext__()
+        assert first == "hello"
+        stop.set()
+        try:
+            await asyncio.wait_for(agen.__anext__(), timeout=0.2)
+            raise AssertionError("scheduler must stop when stop event is set")
+        except StopAsyncIteration:
+            pass
+
+    asyncio.run(scenario())

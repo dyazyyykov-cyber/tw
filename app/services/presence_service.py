@@ -7,6 +7,7 @@ from app.clients.stream_client import StreamClient
 from app.config import PlatformConfig
 from app.models.runtime import AccountRuntimeState
 from app.models.stream import ChannelInfo
+from app.utils.asyncio_utils import wait_for_stop_or_timeout
 from app.utils.backoff import ExponentialBackoff
 
 
@@ -35,16 +36,26 @@ class PresenceService:
                     if self.config.presence.stop_when_offline:
                         self.logger.info("stream offline; stopping presence loop")
                         return
-                    await asyncio.sleep(self.config.presence.offline_poll_interval_seconds)
+                    should_stop = await wait_for_stop_or_timeout(
+                        stop_event, self.config.presence.offline_poll_interval_seconds
+                    )
+                    if should_stop:
+                        return
                     continue
 
                 await self.stream_client.minute_watched(channel, stream)
                 state.minute_watched_count += 1
                 state.heartbeat_count = state.minute_watched_count
                 backoff.reset()
-                await asyncio.sleep(self.config.presence.watch_interval_seconds)
+                should_stop = await wait_for_stop_or_timeout(
+                    stop_event, self.config.presence.watch_interval_seconds
+                )
+                if should_stop:
+                    return
             except Exception as exc:  # noqa: BLE001
                 state.last_error = str(exc)
                 delay = backoff.next_delay()
                 self.logger.warning("presence failure; reconnect in %.1fs: %s", delay, exc)
-                await asyncio.sleep(delay)
+                should_stop = await wait_for_stop_or_timeout(stop_event, delay)
+                if should_stop:
+                    return
