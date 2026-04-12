@@ -68,8 +68,8 @@ class AuthSettings(BaseModel):
 
 class PresenceSettings(BaseModel):
     enabled: bool = True
-    watch_interval_seconds: int = Field(default=60, ge=5)
-    offline_poll_interval_seconds: int = Field(default=30, ge=5)
+    watch_interval_seconds: int = Field(default=60, ge=1)
+    offline_poll_interval_seconds: int = Field(default=30, ge=1)
     stop_when_offline: bool = False
 
 

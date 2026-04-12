@@ -27,7 +27,6 @@ dev = [
 include = ["app*", "mock_server*"]
 
 [tool.pytest.ini_options]
-asyncio_mode = "auto"
 testpaths = ["tests"]
 
 [tool.black]

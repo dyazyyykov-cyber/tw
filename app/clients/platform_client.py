@@ -65,6 +65,9 @@ class HttpPlatformClient(PlatformClient):
         self._watch_session: WatchSession | None = None
         self._viewer_identity: ViewerIdentity | None = None
         self._playback_tokens: dict[str, PlaybackAccessToken] = {}
+        self._client_session_id = uuid.uuid4().hex
+        self._device_id = account.device_id or uuid.uuid4().hex
+        self._auth_lock = None
 
     async def open(self) -> None:
         if self._session and not self._session.closed:
@@ -76,6 +79,10 @@ class HttpPlatformClient(PlatformClient):
         )
         if self.account.session_cookie:
             self._session.cookie_jar.update_cookies({self.auth.cookie_name: self.account.session_cookie})
+        if self._auth_lock is None:
+            import asyncio
+
+            self._auth_lock = asyncio.Lock()
 
     async def close(self) -> None:
         if self._session and not self._session.closed:
@@ -94,14 +101,10 @@ class HttpPlatformClient(PlatformClient):
             "Client-Id": self.client_id,
             self.auth.username_header_name: self.account.username,
             self.auth.client_version_header_name: self.auth.client_version,
+            self.auth.client_session_header_name: self._client_session_id,
             "User-Agent": self.auth.user_agent,
         }
-        device_id = self.account.device_id
-        if self._watch_session:
-            headers[self.auth.client_session_header_name] = self._watch_session.client_session_id
-            device_id = self._watch_session.device_id
-        if device_id:
-            headers[self.auth.device_id_header_name] = device_id
+        headers[self.auth.device_id_header_name] = self._device_id
 
         token = self._auth_token()
         if self.auth.mode == "cookie":
@@ -112,6 +115,7 @@ class HttpPlatformClient(PlatformClient):
         return headers
 
     async def bootstrap(self) -> bool:
+        self._playback_tokens.clear()
         self._watch_session = None
         self._viewer_identity = await self._validate_auth()
         if self._viewer_identity:
@@ -138,11 +142,11 @@ class HttpPlatformClient(PlatformClient):
 
         self._watch_session = WatchSession(
             user_id=viewer.user_id,
-            client_session_id=uuid.uuid4().hex,
-            device_id=self.account.device_id or uuid.uuid4().hex,
+            client_session_id=self._client_session_id,
+            device_id=self._device_id,
             client_version=self.auth.client_version,
         )
-        self.account.device_id = self._watch_session.device_id
+        self.account.device_id = self._device_id
         self._viewer_identity = viewer
 
         session = self._require_session()
@@ -163,6 +167,12 @@ class HttpPlatformClient(PlatformClient):
         return None
 
     async def _refresh_auth(self) -> bool:
+        if self._auth_lock is None:
+            raise RuntimeError("auth lock missing; open() was not called")
+        async with self._auth_lock:
+            return await self._refresh_auth_unlocked()
+
+    async def _refresh_auth_unlocked(self) -> bool:
         session = self._require_session()
         payload: dict[str, str] = {
             "grant_type": "refresh_token",
@@ -188,8 +198,39 @@ class HttpPlatformClient(PlatformClient):
         session.headers.update(self._base_headers())
         return True
 
-    async def _run_gql(self, operation: PersistedQuery, variables: dict[str, Any]) -> dict[str, Any]:
+    async def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_payload: dict[str, Any] | list[dict[str, Any]] | None = None,
+        data_payload: dict[str, str] | None = None,
+        refresh_on_unauthorized: bool = True,
+    ) -> tuple[int, Any]:
         session = self._require_session()
+        kwargs: dict[str, Any] = {}
+        if json_payload is not None:
+            kwargs["json"] = json_payload
+        if data_payload is not None:
+            kwargs["data"] = data_payload
+
+        async with session.request(method, f"{self.base_http_url}{path}", **kwargs) as resp:
+            status = resp.status
+            body = await resp.json()
+
+        if status == 401 and refresh_on_unauthorized and self.account.refresh_token:
+            refreshed = await self._refresh_auth()
+            if refreshed:
+                return await self._request_json(
+                    method,
+                    path,
+                    json_payload=json_payload,
+                    data_payload=data_payload,
+                    refresh_on_unauthorized=False,
+                )
+        return status, body
+
+    async def _run_gql(self, operation: PersistedQuery, variables: dict[str, Any]) -> dict[str, Any]:
         payload = {
             "operationName": operation.operation_name,
             "variables": variables,
@@ -197,9 +238,9 @@ class HttpPlatformClient(PlatformClient):
                 "persistedQuery": {"version": 1, "sha256Hash": operation.sha256_hash},
             },
         }
-        async with session.post(f"{self.base_http_url}{self.endpoints.gql}", json=payload) as resp:
-            resp.raise_for_status()
-            body = await resp.json()
+        status, body = await self._request_json("POST", self.endpoints.gql, json_payload=payload)
+        if status != 200:
+            raise RuntimeError(f"gql {operation.operation_name} failed with status {status}")
         if body.get("errors"):
             raise RuntimeError(f"gql {operation.operation_name} errors: {body['errors']}")
         data = body.get("data")
@@ -228,7 +269,7 @@ class HttpPlatformClient(PlatformClient):
             broadcaster_id=channel_id,
             channel_login=login,
             display_name=str(user.get("displayName", login)),
-            chat_room_id=channel_id,
+            chat_room_id=str(user.get("id", channel_id)),
         )
 
     async def resolve_stream(self, channel: ChannelInfo) -> StreamInfo:
@@ -251,6 +292,7 @@ class HttpPlatformClient(PlatformClient):
             stream_id=stream_id,
             broadcast_id=stream_id,
             is_live=bool(stream_id),
+            channel_id=str(user.get("id", channel.broadcaster_id)),
             title=settings.get("title"),
             game_id=str(game.get("id")) if game.get("id") is not None else None,
             game_name=game.get("displayName") or game.get("name"),
@@ -285,7 +327,8 @@ class HttpPlatformClient(PlatformClient):
             raise RuntimeError("cannot send minute-watched without broadcast id")
 
         watch_session = await self.ensure_watch_session()
-        await self.resolve_playback_access_token(channel.channel_login)
+        if channel.channel_login not in self._playback_tokens:
+            await self.resolve_playback_access_token(channel.channel_login)
         payload: list[dict[str, Any]] = [
             {
                 "event": "minute-watched",
@@ -303,10 +346,10 @@ class HttpPlatformClient(PlatformClient):
             payload[0]["properties"]["game"] = stream.game_name
             payload[0]["properties"]["game_id"] = stream.game_id
 
-        session = self._require_session()
-        async with session.post(f"{self.base_http_url}{self.endpoints.spade}", json=payload) as resp:
-            resp.raise_for_status()
-            return await resp.json()
+        status, body = await self._request_json("POST", self.endpoints.spade, json_payload=payload)
+        if status != 200:
+            raise RuntimeError(f"spade failed with status {status}")
+        return body
 
 
 class MockPlatformClient(PlatformClient):

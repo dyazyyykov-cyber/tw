@@ -69,6 +69,9 @@ async def ws_chat(request: web.Request) -> web.WebSocketResponse:
                     await ws.send_str(f":{username}!{username}@localhost JOIN #{room}\r\n")
                     await ws.send_str(f"@emote-only=0 :tmi.twitch.tv ROOMSTATE #{room}\r\n")
                     await ws.send_str(f"@badge-info=;badges= :tmi.twitch.tv USERSTATE #{room}\r\n")
+                    if state.force_reconnect_once_by_user.get(username, 0) > 0:
+                        state.force_reconnect_once_by_user[username] -= 1
+                        await ws.send_str(":tmi.twitch.tv RECONNECT\r\n")
                     continue
                 if text.startswith("PRIVMSG #"):
                     if not authenticated:
