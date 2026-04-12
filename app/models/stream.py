@@ -12,6 +12,7 @@ class StreamInfo(BaseModel):
     stream_id: str | None
     broadcast_id: str | None = None
     is_live: bool
+    channel_id: str | None = None
     title: str | None = None
     game_id: str | None = None
     game_name: str | None = None

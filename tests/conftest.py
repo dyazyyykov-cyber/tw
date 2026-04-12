@@ -1,5 +1,5 @@
-import asyncio
 import socket
+import threading
 
 import pytest
 from aiohttp import web
@@ -18,15 +18,34 @@ def unused_tcp_port_factory():
 
 
 @pytest.fixture
-async def running_mock_server(unused_tcp_port_factory):
-    app = create_app()
-    runner = web.AppRunner(app)
-    await runner.setup()
+def running_mock_server(unused_tcp_port_factory):
     port = unused_tcp_port_factory()
-    site = web.TCPSite(runner, "127.0.0.1", port)
-    await site.start()
+    ready = threading.Event()
+    stop = threading.Event()
+    shared: dict[str, object] = {}
 
-    yield {"http": f"http://127.0.0.1:{port}", "ws": f"ws://127.0.0.1:{port}/ws/chat", "app": app}
+    def worker() -> None:
+        import asyncio
 
-    await runner.cleanup()
-    await asyncio.sleep(0)
+        async def run() -> None:
+            app = create_app()
+            runner = web.AppRunner(app)
+            await runner.setup()
+            site = web.TCPSite(runner, "127.0.0.1", port)
+            await site.start()
+            shared["app"] = app
+            ready.set()
+            while not stop.is_set():
+                await asyncio.sleep(0.05)
+            await runner.cleanup()
+
+        asyncio.run(run())
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    ready.wait(timeout=5)
+
+    yield {"http": f"http://127.0.0.1:{port}", "ws": f"ws://127.0.0.1:{port}/ws/chat", "app": shared["app"]}
+
+    stop.set()
+    thread.join(timeout=5)

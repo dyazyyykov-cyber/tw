@@ -14,7 +14,7 @@ It keeps one isolated runtime per account, one persistent HTTP session per accou
 - After refresh, access token and cookie state are rebuilt on the existing account session.
 
 ### 2) Required request headers
-Per account session runtime sends Twitch-style headers:
+Per account session runtime sends Twitch-style headers on every HTTP request:
 - `Authorization: OAuth <access_token>` (bearer mode)
 - `Client-Id`
 - `X-Viewer-Login`
@@ -22,6 +22,8 @@ Per account session runtime sends Twitch-style headers:
 - `Client-Session-Id`
 - `Client-Version`
 - `User-Agent`
+
+`Client-Session-Id` and `X-Device-Id` are generated once per account runtime and reused across validate/GQL/spade.
 
 ### 3) Persisted-query GQL flow
 GQL is persisted-query only (operation + hash + variables):
@@ -35,11 +37,13 @@ Channel and stream parsing is typed and strict enough for production behavior:
 - offline is modeled as `user.stream == null`
 
 ### 4) Playback bootstrap + watch presence
-Before minute-watched emission runtime resolves and caches `PlaybackAccessToken`.
+Before minute-watched emission runtime resolves and caches `PlaybackAccessToken` for the target channel.
 Spade payload is sent as list with Twitch event shape:
 - `event: minute-watched`
 - required properties: `broadcast_id`, `channel`, `channel_id`, `live`, `player`, `user_id`
 - optional game properties when available: `game`, `game_id`
+
+If GQL/spade receives `401`, the same account runtime performs refresh and retries once on its persistent session.
 
 ### 5) IRC-over-WebSocket chat behavior
 - handshake: `PASS`, `NICK`, `CAP REQ`
@@ -49,6 +53,7 @@ Spade payload is sent as list with Twitch event shape:
 - `PRIVMSG` send/parse
 - `PING` -> `PONG`
 - parser supports IRC tags/prefix/trailing params
+- parser tolerates malformed lines and multi-line frames
 - `RECONNECT` is surfaced as reconnect-triggering runtime error
 
 ### 6) Runtime lifecycle guarantees
@@ -69,11 +74,15 @@ Spade payload is sent as list with Twitch event shape:
 
 ## Local commands
 ```bash
-make install
 make test
 make mock
 make app
 make dev
+```
+
+If your environment has package index access you can also run:
+```bash
+python -m pip install -e ".[dev]"
 ```
 
 ## Required config fields to fill (`platform_config.yaml`)
@@ -97,8 +106,8 @@ make dev
 
 ## If your clone differs slightly
 Edit only these files:
-- HTTP/GQL/watch semantics: `app/clients/platform_client.py`
+- HTTP/GQL/watch semantics: `app/clients/platform_client.py` (`_base_headers`, `bootstrap`, `_request_json`, `_run_gql`, `resolve_stream`, `send_minute_watched`)
 - presence loop semantics: `app/services/presence_service.py`
-- IRC transport/parser semantics: `app/clients/chat_client.py`
+- IRC transport/parser semantics: `app/clients/chat_client.py` (`authenticate`, `join`, `recv_message`, `_decode_irc_messages`)
 - mock HTTP contract: `mock_server/routes.py`
 - mock IRC contract: `mock_server/ws_chat.py`

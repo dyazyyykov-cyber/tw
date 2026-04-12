@@ -68,29 +68,36 @@ class ChatClient:
         await conn.send(json.dumps({"type": "send", "room": room, "text": text}))
 
     async def recv_message(self, timeout: float = 0.5) -> ChatMessage | None:
-        raw = await self.wait_for_raw(timeout=timeout)
-        if raw is None:
-            return None
-        if self.transport_mode == "irc_ws":
-            messages = self._decode_irc_messages(raw)
-            for env in messages:
-                control = await self._handle_irc_control(env)
-                if control is not None:
-                    continue
-                if env.command != "PRIVMSG" or len(env.params) < 2:
-                    continue
-                room = env.params[0].lstrip("#")
-                return ChatMessage(username=self._nick_from_prefix(env.prefix), room=room, text=env.params[1])
-            return None
+        deadline = asyncio.get_running_loop().time() + timeout
+        while True:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return None
+            raw = await self.wait_for_raw(timeout=remaining)
+            if raw is None:
+                return None
+            if self.transport_mode == "irc_ws":
+                messages = self._decode_irc_messages(raw)
+                for env in messages:
+                    control = await self._handle_irc_control(env)
+                    if control is not None:
+                        continue
+                    if env.command != "PRIVMSG" or len(env.params) < 2:
+                        continue
+                    room = env.params[0].lstrip("#")
+                    return ChatMessage(
+                        username=self._nick_from_prefix(env.prefix), room=room, text=env.params[1]
+                    )
+                continue
 
-        payload = self._decode_json(raw)
-        if payload.get("type") != "message":
-            return None
-        return ChatMessage(
-            username=str(payload.get("username", "")),
-            room=str(payload.get("room", "")),
-            text=str(payload.get("text", "")),
-        )
+            payload = self._decode_json(raw)
+            if payload.get("type") != "message":
+                continue
+            return ChatMessage(
+                username=str(payload.get("username", "")),
+                room=str(payload.get("room", "")),
+                text=str(payload.get("text", "")),
+            )
 
     async def wait_for_raw(self, timeout: float = 5) -> str | None:
         conn = self._require_conn()
@@ -103,11 +110,14 @@ class ChatClient:
         if self._conn:
             await self._conn.close()
             await self._conn.wait_closed()
+            self._conn = None
 
     async def _wait_irc_auth_result(self, timeout: float = 5) -> None:
         deadline = asyncio.get_running_loop().time() + timeout
         while True:
-            remaining = max(0.01, deadline - asyncio.get_running_loop().time())
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise RuntimeError("chat auth timeout")
             raw = await self.wait_for_raw(timeout=remaining)
             if raw is None:
                 raise RuntimeError("chat auth timeout")
@@ -130,7 +140,9 @@ class ChatClient:
         deadline = asyncio.get_running_loop().time() + timeout
         room_name = room.lower()
         while True:
-            remaining = max(0.01, deadline - asyncio.get_running_loop().time())
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise RuntimeError("chat join timeout")
             raw = await self.wait_for_raw(timeout=remaining)
             if raw is None:
                 raise RuntimeError("chat join timeout")
@@ -138,7 +150,15 @@ class ChatClient:
                 if env.command == "NOTICE":
                     msg = env.params[-1] if env.params else ""
                     lowered = msg.lower()
-                    if any(marker in lowered for marker in ["login authentication failed", "no such channel", "msg_room_not_found"]):
+                    if any(
+                        marker in lowered
+                        for marker in [
+                            "login authentication failed",
+                            "no such channel",
+                            "msg_room_not_found",
+                            "msg_channel_suspended",
+                        ]
+                    ):
                         raise RuntimeError(f"chat join failed: {msg}")
                 if env.command == "RECONNECT":
                     raise RuntimeError("chat reconnect requested")
@@ -176,7 +196,13 @@ class ChatClient:
     @classmethod
     def _decode_irc_messages(cls, raw: str) -> list[ChatEnvelope]:
         lines = [line for line in raw.split("\r\n") if line.strip()]
-        return [cls._decode_irc(line + "\r\n") for line in lines]
+        decoded: list[ChatEnvelope] = []
+        for line in lines:
+            try:
+                decoded.append(cls._decode_irc(line + "\r\n"))
+            except RuntimeError:
+                continue
+        return decoded
 
     @staticmethod
     def _decode_irc(raw: str) -> ChatEnvelope:
