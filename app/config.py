@@ -62,6 +62,8 @@ class AuthSettings(BaseModel):
     device_id_header_name: str = "X-Device-Id"
     client_session_header_name: str = "Client-Session-Id"
     client_version_header_name: str = "Client-Version"
+    client_version: str = "stable"
+    user_agent: str = "Mozilla/5.0"
 
 
 class PresenceSettings(BaseModel):

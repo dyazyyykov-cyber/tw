@@ -29,6 +29,8 @@ auth:
   device_id_header_name: "X-Device-Id"
   client_session_header_name: "Client-Session-Id"
   client_version_header_name: "Client-Version"
+  client_version: "stable"
+  user_agent: "Mozilla/5.0"
 
 presence:
   enabled: true

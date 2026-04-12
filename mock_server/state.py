@@ -17,6 +17,7 @@ class MockState:
     fail_join_attempts_by_user: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     auth_validate_events: list[dict[str, str]] = field(default_factory=list)
     spade_payloads_by_user: dict[str, list[dict]] = field(default_factory=lambda: defaultdict(list))
+    required_client_version: str = "stable"
 
 
 def build_default_state() -> MockState:

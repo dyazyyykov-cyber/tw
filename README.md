@@ -1,27 +1,73 @@
-# Twitch-Protocol-Compatible Runtime (Browserless)
+# Exact Twitch-Protocol Runtime (Browserless, Multi-Account)
 
-This runtime is intentionally compact, asyncio-first, and browserless. It now tracks Twitch protocol behavior more closely in these exact areas:
+This repository is a compact, asyncio-first runtime for an **exact Twitch-compatible clone backend**.
+It keeps one isolated runtime per account, one persistent HTTP session per account, and IRC-over-WebSocket chat.
 
-- Auth bootstrap: `GET /oauth2/validate` then `POST /oauth2/token` refresh (`grant_type=refresh_token`) with per-account header/cookie/session rebuild.
-- GQL is persisted-query based (operation name + hash + variables), not guessed free-form JSON.
-- Channel identity resolution uses `GetIDFromLogin` (`data.user.id/login/displayName`).
-- Live state resolution uses `VideoPlayerStreamInfoOverlayChannel` (`data.user.stream` + `broadcastSettings`).
-- Playback bootstrap calls `PlaybackAccessToken` before watch events.
-- Presence emits Twitch-style Spade event payload list with `event=minute-watched` and required properties (`broadcast_id`, `channel_id`, `channel`, `user_id`, `player`, `live`).
-- Chat transport is IRC-over-WebSocket first-class (`PASS`, `NICK`, `CAP REQ`, `JOIN`, `PRIVMSG`, `PING/PONG`, NOTICE failure handling, JOIN detection).
+## Implemented protocol contract
 
-## Runtime contract
+### 1) Auth bootstrap and refresh
+- `GET /oauth2/validate` is the first auth source-of-truth.
+- If validate fails, runtime uses `POST /oauth2/token` with form payload:
+  - `grant_type=refresh_token`
+  - `refresh_token=<account refresh token>`
+  - `client_id=<platform client id>`
+- After refresh, access token and cookie state are rebuilt on the existing account session.
 
-1. Open one persistent `aiohttp.ClientSession` per account.
-2. Validate auth.
-3. Refresh and rebuild headers/cookies when needed.
-4. Resolve channel with `GetIDFromLogin`.
-5. Resolve stream with `VideoPlayerStreamInfoOverlayChannel`.
-6. If live, resolve playback token and emit minute-watched Spade event.
-7. Maintain IRC chat session with reconnect backoff.
+### 2) Required request headers
+Per account session runtime sends Twitch-style headers:
+- `Authorization: OAuth <access_token>` (bearer mode)
+- `Client-Id`
+- `X-Viewer-Login`
+- `X-Device-Id`
+- `Client-Session-Id`
+- `Client-Version`
+- `User-Agent`
+
+### 3) Persisted-query GQL flow
+GQL is persisted-query only (operation + hash + variables):
+- `GetIDFromLogin`
+- `VideoPlayerStreamInfoOverlayChannel`
+- `PlaybackAccessToken`
+
+Channel and stream parsing is typed and strict enough for production behavior:
+- channel: `id/login/displayName`
+- stream: `stream.id`, `broadcastSettings.title`, `broadcastSettings.game`, `stream.createdAt`, `stream.viewersCount`
+- offline is modeled as `user.stream == null`
+
+### 4) Playback bootstrap + watch presence
+Before minute-watched emission runtime resolves and caches `PlaybackAccessToken`.
+Spade payload is sent as list with Twitch event shape:
+- `event: minute-watched`
+- required properties: `broadcast_id`, `channel`, `channel_id`, `live`, `player`, `user_id`
+- optional game properties when available: `game`, `game_id`
+
+### 5) IRC-over-WebSocket chat behavior
+- handshake: `PASS`, `NICK`, `CAP REQ`
+- auth success detection: `001`, `376`, `GLOBALUSERSTATE`
+- auth/join failure detection via NOTICE patterns
+- JOIN ack detection via IRC `JOIN`
+- `PRIVMSG` send/parse
+- `PING` -> `PONG`
+- parser supports IRC tags/prefix/trailing params
+- `RECONNECT` is surfaced as reconnect-triggering runtime error
+
+### 6) Runtime lifecycle guarantees
+- one account = one runtime
+- one persistent aiohttp session per account
+- per-account chat reconnect backoff
+- deterministic shutdown: task cancellation + websocket close + HTTP close
+- account isolation (auth/session state stays per account)
+
+## Mock backend
+`mock_server/` mirrors production contract:
+- validate + refresh behavior
+- persisted query hash enforcement
+- exact channel/stream/playback response shapes
+- client header requirements (`Client-Session-Id`, `X-Device-Id`, `Client-Version`)
+- spade minute-watched payload validation
+- IRC auth/join/privmsg/ping behavior
 
 ## Local commands
-
 ```bash
 make install
 make test
@@ -30,49 +76,29 @@ make app
 make dev
 ```
 
-## Config you must fill (`platform_config.yaml`)
-
+## Required config fields to fill (`platform_config.yaml`)
 - `platform.base_http_url`
 - `platform.base_ws_url`
 - `platform.channel_login`
 - `platform.room_name`
 - `platform.client_id`
-- `platform.endpoints.auth_validate`
-- `platform.endpoints.auth_refresh`
-- `platform.endpoints.gql`
-- `platform.endpoints.spade`
-- `platform.gql_operations.get_id_from_login.operation_name`
-- `platform.gql_operations.get_id_from_login.sha256_hash`
-- `platform.gql_operations.stream_info_overlay_channel.operation_name`
-- `platform.gql_operations.stream_info_overlay_channel.sha256_hash`
-- `platform.gql_operations.playback_access_token.operation_name`
-- `platform.gql_operations.playback_access_token.sha256_hash`
-- `auth.mode` (`bearer_token` or `cookie`)
-- `auth.header_name` / `auth.token_prefix`
+- `platform.endpoints.{auth_validate,auth_refresh,gql,spade}`
+- `platform.gql_operations.*.{operation_name,sha256_hash}`
+- `auth.mode`
+- `auth.header_name`
+- `auth.token_prefix`
 - `auth.cookie_name`
 - `auth.username_header_name`
 - `auth.device_id_header_name`
 - `auth.client_session_header_name`
-- `presence.watch_interval_seconds`
-- `presence.offline_poll_interval_seconds`
-- `chat.join_timeout_seconds`
-- `runtime.retry_base_seconds` / `runtime.retry_max_seconds`
+- `auth.client_version_header_name`
+- `auth.client_version`
+- `auth.user_agent`
 
 ## If your clone differs slightly
-
-Edit these files only:
-
-- HTTP/GQL/watch behavior: `app/clients/platform_client.py`
-- Presence lifecycle: `app/services/presence_service.py`
-- IRC parsing/handshake/replies: `app/clients/chat_client.py`
-- Mock HTTP contract: `mock_server/routes.py`
-- Mock IRC contract: `mock_server/ws_chat.py`
-
-## Reference alignment
-
-Behavior was aligned to the reference miner’s Twitch-facing semantics for:
-
-- persisted GQL operations (`GetIDFromLogin`, `VideoPlayerStreamInfoOverlayChannel`, `PlaybackAccessToken`),
-- `OAuth` authorization header style,
-- device/client session headers,
-- minute-watched Spade event shape.
+Edit only these files:
+- HTTP/GQL/watch semantics: `app/clients/platform_client.py`
+- presence loop semantics: `app/services/presence_service.py`
+- IRC transport/parser semantics: `app/clients/chat_client.py`
+- mock HTTP contract: `mock_server/routes.py`
+- mock IRC contract: `mock_server/ws_chat.py`

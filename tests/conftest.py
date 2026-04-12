@@ -1,9 +1,20 @@
 import asyncio
+import socket
 
 import pytest
 from aiohttp import web
 
 from mock_server.server import create_app
+
+
+@pytest.fixture
+def unused_tcp_port_factory():
+    def factory() -> int:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            return int(s.getsockname()[1])
+
+    return factory
 
 
 @pytest.fixture
