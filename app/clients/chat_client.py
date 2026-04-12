@@ -2,156 +2,163 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from json import JSONDecodeError
 
 import websockets
 from websockets.asyncio.client import ClientConnection
 
-from app.config import ChatProtocolSettings
 from app.models.message import ChatMessage
 
 
 @dataclass(slots=True)
-class ChatProtocol:
-    settings: ChatProtocolSettings
-
-    def encode_auth(self, username: str, token: str) -> str:
-        return json.dumps(
-            {
-                self.settings.type_field: self.settings.auth_type,
-                self.settings.username_field: username,
-                self.settings.token_field: token,
-            }
-        )
-
-    def encode_join(self, room: str) -> str:
-        return json.dumps(
-            {self.settings.type_field: self.settings.join_type, self.settings.room_field: room}
-        )
-
-    def encode_send(self, room: str, text: str) -> str:
-        return json.dumps(
-            {
-                self.settings.type_field: self.settings.send_type,
-                self.settings.room_field: room,
-                self.settings.text_field: text,
-            }
-        )
-
-    def decode(self, raw: str) -> dict:
-        try:
-            payload = json.loads(raw)
-        except JSONDecodeError as exc:
-            raise RuntimeError(f"chat payload is not valid JSON: {raw[:200]}") from exc
-        if not isinstance(payload, dict):
-            raise RuntimeError(f"chat payload must be an object, got {type(payload).__name__}")
-        return payload
-
-    def is_auth_ok(self, payload: dict) -> bool:
-        return payload.get(self.settings.type_field) == self.settings.auth_ok_type
-
-    def is_join_ok(self, payload: dict) -> bool:
-        return payload.get(self.settings.type_field) == self.settings.join_ok_type
-
-    def validate_auth_ack(self, payload: dict) -> None:
-        ptype = payload.get(self.settings.type_field)
-        if ptype != self.settings.auth_ok_type:
-            raise RuntimeError(
-                f"chat auth ack rejected: expected={self.settings.auth_ok_type} got={ptype}"
-            )
-
-    def validate_join_ack(self, payload: dict, room: str) -> None:
-        ptype = payload.get(self.settings.type_field)
-        if ptype != self.settings.join_ok_type:
-            raise RuntimeError(
-                f"chat join ack rejected: expected={self.settings.join_ok_type} got={ptype}"
-            )
-        ack_room = payload.get(self.settings.room_field)
-        if ack_room != room:
-            raise RuntimeError(f"chat join ack room mismatch: expected={room} got={ack_room}")
-
-    def parse_chat_message(self, payload: dict) -> ChatMessage | None:
-        if payload.get(self.settings.type_field) != self.settings.message_type:
-            return None
-        missing = [
-            field
-            for field in (
-                self.settings.username_field,
-                self.settings.room_field,
-                self.settings.text_field,
-            )
-            if field not in payload
-        ]
-        if missing:
-            missing_fields = ", ".join(missing)
-            raise RuntimeError(f"chat message payload missing required fields: {missing_fields}")
-        return ChatMessage(
-            username=str(payload[self.settings.username_field]),
-            room=str(payload[self.settings.room_field]),
-            text=str(payload[self.settings.text_field]),
-        )
+class ChatEnvelope:
+    command: str
+    params: list[str]
+    raw: str
 
 
 class ChatClient:
-    def __init__(self, ws_url: str, username: str, token: str, protocol: ChatProtocol):
+    def __init__(self, ws_url: str, username: str, token: str, transport_mode: str):
         self.ws_url = ws_url
         self.username = username
         self.token = token
-        self.protocol = protocol
+        self.transport_mode = transport_mode
         self._conn: ClientConnection | None = None
 
     async def connect(self) -> None:
         self._conn = await websockets.connect(self.ws_url)
 
-    async def authenticate(self) -> dict:
+    async def authenticate(self) -> None:
         conn = self._require_conn()
-        await conn.send(self.protocol.encode_auth(self.username, self.token))
-        return await self.wait_for_ack()
+        if self.transport_mode == "irc_ws":
+            await conn.send(f"PASS oauth:{self.token}\r\n")
+            await conn.send(f"NICK {self.username}\r\n")
+            await conn.send("CAP REQ :twitch.tv/tags twitch.tv/commands\r\n")
+            await self._wait_irc_welcome()
+            return
+        await conn.send(json.dumps({"type": "auth", "username": self.username, "token": self.token}))
+        ack = await self.wait_for_raw()
+        payload = self._decode_json(ack)
+        if payload.get("type") != "auth_ok":
+            raise RuntimeError(f"chat auth failed: {payload}")
 
-    async def join(self, room: str) -> dict:
+    async def join(self, room: str, timeout: float = 5) -> None:
         conn = self._require_conn()
-        await conn.send(self.protocol.encode_join(room))
-        return await self.wait_for_ack()
+        if self.transport_mode == "irc_ws":
+            await conn.send(f"JOIN #{room}\r\n")
+            await self._wait_for_irc_command("JOIN", timeout=timeout)
+            return
+        await conn.send(json.dumps({"type": "join", "room": room}))
+        ack = self._decode_json(await self.wait_for_raw(timeout=timeout))
+        if ack.get("type") != "join_ok":
+            raise RuntimeError(f"chat join failed: {ack}")
 
     async def send_message(self, room: str, text: str) -> None:
         conn = self._require_conn()
-        await conn.send(self.protocol.encode_send(room, text))
+        if self.transport_mode == "irc_ws":
+            await conn.send(f"PRIVMSG #{room} :{text}\r\n")
+            return
+        await conn.send(json.dumps({"type": "send", "room": room, "text": text}))
 
-    async def receive(self) -> AsyncIterator[dict]:
-        conn = self._require_conn()
-        while True:
-            try:
-                raw = await conn.recv()
-            except websockets.ConnectionClosed:
-                break
-            yield self.protocol.decode(raw)
+    async def recv_message(self, timeout: float = 0.5) -> ChatMessage | None:
+        raw = await self.wait_for_raw(timeout=timeout)
+        if raw is None:
+            return None
+        if self.transport_mode == "irc_ws":
+            env = self._decode_irc(raw)
+            if env.command == "PING":
+                conn = self._require_conn()
+                await conn.send("PONG :tmi.twitch.tv\r\n")
+                return None
+            if env.command != "PRIVMSG" or len(env.params) < 2:
+                return None
+            room = env.params[0].lstrip("#")
+            return ChatMessage(username=self._nick_from_prefix(raw), room=room, text=env.params[1])
 
-    async def recv_payload(self, timeout: float = 0.5) -> dict | None:
+        payload = self._decode_json(raw)
+        if payload.get("type") != "message":
+            return None
+        return ChatMessage(
+            username=str(payload.get("username", "")),
+            room=str(payload.get("room", "")),
+            text=str(payload.get("text", "")),
+        )
+
+    async def wait_for_raw(self, timeout: float = 5) -> str | None:
         conn = self._require_conn()
         try:
-            raw = await asyncio.wait_for(conn.recv(), timeout=timeout)
+            return await asyncio.wait_for(conn.recv(), timeout=timeout)
         except TimeoutError:
             return None
-        except websockets.ConnectionClosed:
-            raise
-        return self.protocol.decode(raw)
 
     async def close(self) -> None:
         if self._conn:
             await self._conn.close()
             await self._conn.wait_closed()
 
-    async def wait_for_ack(self, timeout: float = 5) -> dict:
-        conn = self._require_conn()
-        raw = await asyncio.wait_for(conn.recv(), timeout=timeout)
-        return self.protocol.decode(raw)
+    async def _wait_irc_welcome(self, timeout: float = 5) -> None:
+        deadline = asyncio.get_running_loop().time() + timeout
+        while True:
+            remaining = max(0.01, deadline - asyncio.get_running_loop().time())
+            raw = await self.wait_for_raw(timeout=remaining)
+            if raw is None:
+                raise RuntimeError("chat auth timeout")
+            env = self._decode_irc(raw)
+            if env.command in {"001", "376", "GLOBALUSERSTATE"}:
+                return
 
-    def parse_incoming(self, payload: dict) -> ChatMessage | None:
-        return self.protocol.parse_chat_message(payload)
+    async def _wait_for_irc_command(self, command: str, timeout: float) -> None:
+        deadline = asyncio.get_running_loop().time() + timeout
+        while True:
+            remaining = max(0.01, deadline - asyncio.get_running_loop().time())
+            raw = await self.wait_for_raw(timeout=remaining)
+            if raw is None:
+                raise RuntimeError(f"chat join timeout waiting for {command}")
+            env = self._decode_irc(raw)
+            if env.command == command:
+                return
 
     def _require_conn(self) -> ClientConnection:
         if self._conn is None:
             raise RuntimeError("websocket is not connected")
         return self._conn
+
+    @staticmethod
+    def _decode_json(raw: str) -> dict:
+        try:
+            payload = json.loads(raw)
+        except JSONDecodeError as exc:
+            raise RuntimeError(f"invalid JSON chat payload: {raw[:100]}") from exc
+        if not isinstance(payload, dict):
+            raise RuntimeError("JSON chat payload must be an object")
+        return payload
+
+    @staticmethod
+    def _decode_irc(raw: str) -> ChatEnvelope:
+        line = raw.strip()
+        if not line:
+            raise RuntimeError("empty irc payload")
+        prefix = ""
+        if line.startswith(":"):
+            prefix, _, line = line[1:].partition(" ")
+        trailing = ""
+        if " :" in line:
+            line, _, trailing = line.partition(" :")
+        parts = line.split()
+        if not parts:
+            raise RuntimeError("invalid irc payload")
+        command = parts[0]
+        params = parts[1:]
+        if trailing:
+            params.append(trailing)
+        if prefix:
+            return ChatEnvelope(command=command, params=params, raw=f":{prefix} {line}")
+        return ChatEnvelope(command=command, params=params, raw=raw)
+
+    @staticmethod
+    def _nick_from_prefix(raw: str) -> str:
+        if not raw.startswith(":"):
+            return ""
+        prefix = raw[1:].split(" ", 1)[0]
+        return prefix.split("!", 1)[0]

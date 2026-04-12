@@ -20,9 +20,11 @@ class Launcher:
         async with self._sem:
             client = HttpPlatformClient(
                 base_http_url=str(self.config.platform.base_http_url),
+                client_id=self.config.platform.client_id,
                 account=account,
                 auth=self.config.auth,
                 endpoints=self.config.platform.endpoints,
+                gql_operations=self.config.platform.gql_operations,
             )
             runtime = AccountRuntime(account, self.config, client)
             try:

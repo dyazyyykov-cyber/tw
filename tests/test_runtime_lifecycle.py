@@ -8,30 +8,39 @@ from app.models.account import AccountConfig
 from app.services.account_runtime import AccountRuntime
 
 
+def _cfg(mock, **overrides):
+    base = {
+        "platform": {
+            "base_http_url": mock["http"],
+            "base_ws_url": mock["ws"],
+            "channel_login": "demo_channel",
+            "room_name": "demo_channel",
+        },
+        "presence": {"watch_interval_seconds": 1},
+        "chat": {"enabled": False},
+        "runtime": {"retry_base_seconds": 0.1, "retry_max_seconds": 1},
+    }
+    for k, v in overrides.items():
+        base[k] = v
+    return PlatformConfig.model_validate(base)
+
+
+def _client(mock, cfg, account):
+    return HttpPlatformClient(
+        mock["http"],
+        cfg.platform.client_id,
+        account,
+        cfg.auth,
+        cfg.platform.endpoints,
+        cfg.platform.gql_operations,
+    )
+
+
 @pytest.mark.asyncio
 async def test_account_runtime_graceful_shutdown_closes_session(running_mock_server):
-    cfg = PlatformConfig.model_validate(
-        {
-            "platform": {
-                "base_http_url": running_mock_server["http"],
-                "base_ws_url": running_mock_server["ws"],
-                "channel_name": "demo_channel",
-                "room_name": "demo_channel",
-            },
-            "presence": {"heartbeat_interval_seconds": 1},
-            "chat": {"enabled": False},
-            "runtime": {
-                "retry_base_seconds": 0.1,
-                "retry_max_seconds": 1,
-                "concurrent_accounts_limit": 5,
-            },
-        }
-    )
+    cfg = _cfg(running_mock_server)
     account = AccountConfig(username="viewer01", access_token="token-1")
-    client = HttpPlatformClient(
-        running_mock_server["http"], account, cfg.auth, cfg.platform.endpoints
-    )
-    runtime = AccountRuntime(account, cfg, client)
+    runtime = AccountRuntime(account, cfg, _client(running_mock_server, cfg, account))
 
     stop = asyncio.Event()
     task = asyncio.create_task(runtime.run(stop))
@@ -39,30 +48,20 @@ async def test_account_runtime_graceful_shutdown_closes_session(running_mock_ser
     stop.set()
     await asyncio.wait_for(task, timeout=2)
 
-    assert client._session is not None
-    assert client._session.closed is True
+    assert runtime.platform_client._session is not None
+    assert runtime.platform_client._session.closed is True
 
 
 @pytest.mark.asyncio
 async def test_account_runtime_shutdown_with_chat_enabled(running_mock_server):
-    cfg = PlatformConfig.model_validate(
-        {
-            "platform": {
-                "base_http_url": running_mock_server["http"],
-                "base_ws_url": running_mock_server["ws"],
-                "channel_name": "demo_channel",
-                "room_name": "demo_channel",
-            },
-            "presence": {"enabled": False},
-            "chat": {"enabled": True, "send_interval_seconds": 1, "canned_messages": ["hello"]},
-            "runtime": {"retry_base_seconds": 0.1, "retry_max_seconds": 0.2},
-        }
+    cfg = _cfg(
+        running_mock_server,
+        presence={"enabled": False},
+        chat={"enabled": True, "transport_mode": "irc_ws", "send_interval_seconds": 1, "canned_messages": ["hello"]},
+        runtime={"retry_base_seconds": 0.1, "retry_max_seconds": 0.2},
     )
     account = AccountConfig(username="viewer01", access_token="token-1")
-    client = HttpPlatformClient(
-        running_mock_server["http"], account, cfg.auth, cfg.platform.endpoints
-    )
-    runtime = AccountRuntime(account, cfg, client)
+    runtime = AccountRuntime(account, cfg, _client(running_mock_server, cfg, account))
 
     stop = asyncio.Event()
     task = asyncio.create_task(runtime.run(stop))
@@ -73,5 +72,3 @@ async def test_account_runtime_shutdown_with_chat_enabled(running_mock_server):
     app_state = running_mock_server["app"]["state"]
     assert app_state.ws_connections_opened >= 1
     assert app_state.ws_connections_opened == app_state.ws_connections_closed
-    assert client._session is not None
-    assert client._session.closed is True

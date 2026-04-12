@@ -2,12 +2,16 @@ from pydantic import BaseModel
 
 
 class ChannelInfo(BaseModel):
-    channel_id: str
-    channel_name: str
-    room_name: str
+    broadcaster_id: str
+    channel_login: str
+    display_name: str
+    chat_room_id: str
 
 
 class StreamInfo(BaseModel):
-    stream_id: str
-    broadcast_id: str
+    stream_id: str | None
     is_live: bool
+    broadcast_id: str | None = None
+    title: str | None = None
+    game_name: str | None = None
+    started_at: str | None = None

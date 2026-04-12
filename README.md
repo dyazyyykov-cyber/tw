@@ -1,45 +1,36 @@
-# Twitch-Compatible Presence + Chat Runtime
+# Twitch-Compatible Multi-Account Watch + Chat Runtime
 
-Browserless, asyncio-first, multi-account runtime for Twitch-compatible platforms.
+Browserless, asyncio-first runtime for running many viewer accounts against a Twitch-compatible backend.
 
-## What it does
-- Runs many accounts concurrently with strict per-account isolation.
-- Bootstraps sessions over HTTP using token or cookie auth.
-- Resolves channel + stream metadata.
-- Sends minute-watched style heartbeats.
-- Connects websocket chat (auth/join/send/receive).
-- Auto-reconnects for presence and chat loops.
-- Ships with a local mock backend + tests + docker-compose flow.
+## What “Twitch-compatible” means here
+This repo models the minimum Twitch-like runtime contract:
+- OAuth-style auth validation + refresh.
+- GraphQL-style channel/stream resolution.
+- Minute-watched presence signaling.
+- IRC-over-WebSocket chat behavior (`PASS`, `NICK`, `JOIN`, `PRIVMSG`).
+- One isolated runtime + one persistent HTTP session per account.
 
-## Architecture
+It intentionally excludes channel points/drops/raids/predictions/browser automation.
 
-### Runtime model
-- `Launcher` creates one `AccountRuntime` per enabled account.
-- `AccountRuntime` owns one `HttpPlatformClient` with one persistent `aiohttp.ClientSession`.
-- Presence and chat loops run concurrently per account.
-- One account failure is logged and isolated from others.
-- Runtime shutdown is deterministic: stop signal cancels/joins account tasks, closes websocket chat, and closes per-account HTTP session.
+## Runtime model
+- `Launcher` starts one `AccountRuntime` per enabled account.
+- Each `AccountRuntime` owns one `HttpPlatformClient` and one `aiohttp.ClientSession` for full lifecycle.
+- Presence and chat run as separate tasks per account.
+- Task failures are isolated per account.
+- Shutdown is deterministic: cancel tasks, close WS, then close HTTP session.
 
-### Boundaries
-- `app/clients/platform_client.py` contains all HTTP contract wiring:
-  - auth bootstrap/refresh/validate
-  - channel lookup
-  - stream lookup
-  - heartbeat post
-- `app/clients/chat_client.py` isolates chat frame encoding/decoding via `ChatProtocol`.
-- `mock_server/` mirrors the same contract for local testing.
+## Production flow
+1. `bootstrap()` validates current account auth (`/oauth2/validate`).
+2. If needed, refreshes token (`/oauth2/token`) and re-validates.
+3. Resolves channel identity over `/gql` (`ChannelShell`).
+4. Resolves current stream over `/gql` (`PlaybackAccessToken`).
+5. If live, sends minute-watched events (`/watch/minute-watched`) on interval.
+6. Chat loop connects to IRC WS endpoint and handles reconnect/backoff.
 
-### Chat protocol behavior
-- Chat protocol framing is fully configurable via `chat.protocol` (field names + type names).
-- Auth ACK is validated explicitly (`auth_ok_type`).
-- Join ACK is validated explicitly (`join_ok_type` + room match).
-- Malformed auth/join responses raise clear runtime errors and trigger reconnect.
-- Incoming non-message payloads are ignored; malformed message payloads are logged defensively.
-
-## Config
+## Config files
 
 ### `accounts.json`
-Each account supports:
+Per account:
 - `username`
 - `access_token`
 - `refresh_token` (optional)
@@ -48,61 +39,45 @@ Each account supports:
 - `enabled`
 
 ### `platform_config.yaml`
-Key sections:
-- `platform.endpoints`: all HTTP endpoint paths.
-- `auth`: mode/header/prefix/cookie behavior (`bearer_token` and `cookie` supported).
-- `presence`: heartbeat intervals and offline behavior.
-- `chat.protocol`: websocket field names + message type names.
-- `runtime`: concurrency + reconnect backoff.
+Fill these for your real backend:
+- `platform.base_http_url`
+- `platform.base_ws_url`
+- `platform.channel_login`
+- `platform.room_name`
+- `platform.client_id`
+- `platform.endpoints.auth_validate`
+- `platform.endpoints.auth_refresh`
+- `platform.endpoints.gql`
+- `platform.endpoints.watch_event`
+- `platform.gql_operations.resolve_channel`
+- `platform.gql_operations.resolve_stream`
+- `auth.mode`, `auth.header_name`, `auth.token_prefix`, `auth.cookie_name`
+- `auth.username_header_name`, `auth.device_id_header_name`
+- `presence.watch_interval_seconds`, `presence.offline_poll_interval_seconds`
+- `chat.transport_mode`, `chat.join_timeout_seconds`, `chat.send_interval_seconds`
+- `runtime.retry_base_seconds`, `runtime.retry_max_seconds`, `runtime.concurrent_accounts_limit`
 
-## Auth + session lifecycle
-- Each account keeps its own persistent `aiohttp` session for the full runtime lifecycle (`open()` to `close()`).
-- Bootstrap sequence:
-  1. validate current auth;
-  2. on failure, try refresh token if available;
-  3. update access token and optional session cookie from refresh response;
-  4. re-validate with refreshed auth state.
-- Cookie mode reuses per-account cookie jar and websocket token source from `session_cookie`.
+## If your Twitch clone differs slightly
+Edit these focused integration points:
+- HTTP/GQL/watch contract: `app/clients/platform_client.py`
+- IRC or alternate chat transport behavior: `app/clients/chat_client.py`
+- Presence orchestration rules: `app/services/presence_service.py`
+- Chat reconnect/send/receive loop: `app/services/chat_service.py`
+- Local parity backend: `mock_server/routes.py`, `mock_server/ws_chat.py`
 
 ## Local run
-
 ```bash
 make install
 make test
 ```
 
-Start mock server:
+Run mock backend + app separately:
 ```bash
 make mock
-```
-
-Start app in another shell:
-```bash
 make app
 ```
 
-## Docker compose
-
+Run together:
 ```bash
 make dev
 ```
-
-Starts both mock server and app.
-
-## Multi-account flow
-1. Add real sessions to `accounts.json`.
-2. Point `platform.base_http_url` / `platform.base_ws_url` at your backend.
-3. Tune endpoint paths and chat protocol fields in `platform_config.yaml`.
-4. Run `python -m app.main --accounts accounts.json --config platform_config.yaml`.
-
-## Files to edit when wiring a real backend
-- HTTP contracts: `app/clients/platform_client.py`
-- Chat frame mapping: `app/clients/chat_client.py`
-- Environment values: `platform_config.yaml`
-- Chat runtime + shutdown behavior: `app/services/chat_service.py`
-- Account lifecycle orchestration: `app/services/account_runtime.py`
-- Local parity tests/mock API: `mock_server/routes.py`, `mock_server/ws_chat.py`, `tests/`
-
-## Notes
-- No browser automation, Selenium, Playwright, Puppeteer, OCR, points, raids, drops, or gamification features are included.
-- Designed for lightweight long-running runtime behavior and easy endpoint adaptation.

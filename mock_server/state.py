@@ -8,8 +8,8 @@ class MockState:
     valid_cookies: dict[str, str] = field(default_factory=dict)
     refresh_tokens: dict[str, str] = field(default_factory=dict)
     channels: dict[str, dict] = field(default_factory=dict)
-    stream_live: bool = True
-    heartbeats: dict[str, int] = field(default_factory=lambda: defaultdict(int))
+    stream_live_by_channel: dict[str, bool] = field(default_factory=dict)
+    minute_watched_events: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     room_members: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     chat_messages: list[dict] = field(default_factory=list)
     ws_connections_opened: int = 0
@@ -36,9 +36,11 @@ def build_default_state() -> MockState:
     }
     state.channels = {
         "demo_channel": {
-            "channel_id": "channel-demo-1",
-            "channel_name": "demo_channel",
-            "room_name": "demo_channel",
+            "id": "channel-demo-1",
+            "login": "demo_channel",
+            "displayName": "DemoChannel",
+            "channel": {"id": "room-demo-1"},
         }
     }
+    state.stream_live_by_channel = {"channel-demo-1": True}
     return state

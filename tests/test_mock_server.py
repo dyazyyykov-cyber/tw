@@ -1,32 +1,33 @@
 import aiohttp
 
 
-async def test_mock_server_auth_and_stream_with_bearer(running_mock_server):
-    headers = {"Authorization": "Bearer token-1", "X-Username": "viewer01"}
+async def test_mock_server_auth_gql_and_stream_with_bearer(running_mock_server):
+    headers = {"Authorization": "OAuth token-1", "X-Viewer-Login": "viewer01", "Client-Id": "x"}
     async with aiohttp.ClientSession() as session:
-        async with session.post(
-            f"{running_mock_server['http']}/auth/validate", headers=headers
-        ) as r:
+        async with session.get(f"{running_mock_server['http']}/oauth2/validate", headers=headers) as r:
             assert r.status == 200
 
-        async with session.get(
-            f"{running_mock_server['http']}/channels/demo_channel", headers=headers
+        async with session.post(
+            f"{running_mock_server['http']}/gql",
+            headers=headers,
+            json={"operationName": "ChannelShell", "variables": {"login": "demo_channel"}},
         ) as r:
             data = await r.json()
-            assert data["channel_id"].startswith("channel-")
+            channel_id = data["data"]["userOrError"]["id"]
+            assert channel_id.startswith("channel-")
 
-        async with session.get(
-            f"{running_mock_server['http']}/streams/{data['channel_id']}", headers=headers
+        async with session.post(
+            f"{running_mock_server['http']}/gql",
+            headers=headers,
+            json={"operationName": "PlaybackAccessToken", "variables": {"channelID": channel_id}},
         ) as r:
             stream = await r.json()
-            assert stream["is_live"] is True
+            assert stream["data"]["stream"]["id"].startswith("stream-")
 
 
 async def test_mock_server_auth_with_cookie(running_mock_server):
-    headers = {"X-Username": "viewer01"}
-    cookies = {"session": "cookie-1"}
+    headers = {"X-Viewer-Login": "viewer01", "Client-Id": "x"}
+    cookies = {"auth-token": "cookie-1"}
     async with aiohttp.ClientSession(cookies=cookies) as session:
-        async with session.post(
-            f"{running_mock_server['http']}/auth/validate", headers=headers
-        ) as r:
+        async with session.get(f"{running_mock_server['http']}/oauth2/validate", headers=headers) as r:
             assert r.status == 200
