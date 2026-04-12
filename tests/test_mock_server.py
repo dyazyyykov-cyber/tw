@@ -2,10 +2,19 @@ import aiohttp
 
 
 async def test_mock_server_auth_gql_and_stream_with_bearer(running_mock_server):
-    headers = {"Authorization": "OAuth token-1", "X-Viewer-Login": "viewer01", "Client-Id": "x"}
+    headers = {
+        "Authorization": "OAuth token-1",
+        "X-Viewer-Login": "viewer01",
+        "Client-Id": "x",
+        "Client-Session-Id": "session-1",
+        "X-Device-Id": "device-1",
+        "Client-Version": "stable",
+    }
     async with aiohttp.ClientSession() as session:
         async with session.get(f"{running_mock_server['http']}/oauth2/validate", headers=headers) as r:
             assert r.status == 200
+            payload = await r.json()
+            assert payload["user_id"] == "u-01"
 
         async with session.post(
             f"{running_mock_server['http']}/gql",
@@ -34,7 +43,13 @@ async def test_mock_server_auth_gql_and_stream_with_bearer(running_mock_server):
 
 
 async def test_mock_server_auth_with_cookie(running_mock_server):
-    headers = {"X-Viewer-Login": "viewer01", "Client-Id": "x"}
+    headers = {
+        "X-Viewer-Login": "viewer01",
+        "Client-Id": "x",
+        "Client-Session-Id": "session-1",
+        "X-Device-Id": "device-1",
+        "Client-Version": "stable",
+    }
     cookies = {"auth-token": "cookie-1"}
     async with aiohttp.ClientSession(cookies=cookies) as session:
         async with session.get(f"{running_mock_server['http']}/oauth2/validate", headers=headers) as r:

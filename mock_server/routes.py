@@ -35,11 +35,24 @@ def _is_authorized(request: web.Request, state: MockState) -> bool:
     header_token = _token_from_headers(request)
     cookie_token = _token_from_cookie(request)
     state.auth_validate_events.append(
-        {"username": username, "header_token": header_token, "cookie_token": cookie_token}
+        {
+            "username": username,
+            "header_token": header_token,
+            "cookie_token": cookie_token,
+            "client_session": request.headers.get("Client-Session-Id", ""),
+            "device_id": request.headers.get("X-Device-Id", ""),
+            "client_version": request.headers.get("Client-Version", ""),
+        }
     )
-    return (
-        state.valid_tokens.get(username) == header_token
-        or state.valid_cookies.get(username) == cookie_token
+    return state.valid_tokens.get(username) == header_token or state.valid_cookies.get(username) == cookie_token
+
+
+def _has_required_client_headers(request: web.Request, state: MockState) -> bool:
+    return bool(
+        request.headers.get("Client-Id")
+        and request.headers.get("Client-Session-Id")
+        and request.headers.get("X-Device-Id")
+        and request.headers.get("Client-Version") == state.required_client_version
     )
 
 
@@ -47,7 +60,18 @@ async def auth_validate(request: web.Request) -> web.Response:
     state: MockState = request.app["state"]
     if not _is_authorized(request, state):
         return web.json_response({"status": 401}, status=401)
-    return web.json_response({"client_id": request.headers.get("Client-Id", "mock")})
+    username = _username(request)
+    channel = state.channels.get(username)
+    user_id = channel["id"] if channel else f"u-{username}"
+    return web.json_response(
+        {
+            "client_id": request.headers.get("Client-Id", "mock"),
+            "login": username,
+            "user_id": user_id,
+            "expires_in": 3600,
+            "scopes": [],
+        }
+    )
 
 
 async def auth_refresh(request: web.Request) -> web.Response:
@@ -55,6 +79,9 @@ async def auth_refresh(request: web.Request) -> web.Response:
     body = await request.post()
     if body.get("grant_type") != "refresh_token":
         return web.json_response({"status": 400}, status=400)
+    if body.get("client_id") != request.headers.get("Client-Id"):
+        return web.json_response({"status": 400}, status=400)
+
     access_token = state.refresh_tokens.get(body.get("refresh_token", ""))
     if not access_token:
         return web.json_response({"status": 401}, status=401)
@@ -63,7 +90,12 @@ async def auth_refresh(request: web.Request) -> web.Response:
     if username and username in state.valid_tokens:
         state.valid_tokens[username] = access_token
 
-    payload = {"access_token": access_token, "expires_in": 3600, "token_type": "bearer"}
+    payload = {
+        "access_token": access_token,
+        "refresh_token": body.get("refresh_token"),
+        "expires_in": 3600,
+        "token_type": "bearer",
+    }
     if username and username in state.valid_cookies:
         payload["session_cookie"] = state.valid_cookies[username]
     return web.json_response(payload)
@@ -79,6 +111,8 @@ async def gql(request: web.Request) -> web.Response:
     state: MockState = request.app["state"]
     if not _is_authorized(request, state):
         return web.json_response({"errors": [{"message": "unauthorized"}]}, status=401)
+    if not _has_required_client_headers(request, state):
+        return web.json_response({"errors": [{"message": "missing client headers"}]}, status=400)
 
     body = await request.json()
     if not _verify_persisted(body):
@@ -100,7 +134,11 @@ async def gql(request: web.Request) -> web.Response:
         is_live = state.stream_live_by_channel.get(channel_id, False)
         stream = None
         if is_live:
-            stream = {"id": f"stream-{channel_id}", "createdAt": "2026-01-01T00:00:00Z", "viewersCount": 123}
+            stream = {
+                "id": f"stream-{channel_id}",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "viewersCount": 123,
+            }
         data = {
             "user": {
                 "id": channel_id,
@@ -120,7 +158,7 @@ async def gql(request: web.Request) -> web.Response:
         user = state.channels.get(login)
         token = None
         if user and state.stream_live_by_channel.get(user["id"], False):
-            token = {"signature": "sig-mock", "value": "token-mock"}
+            token = {"signature": f"sig-{user['id']}", "value": f"token-{user['id']}"}
         return web.json_response({"data": {"streamPlaybackAccessToken": token}})
 
     return web.json_response({"errors": [{"message": "unknown operation"}]}, status=400)
@@ -130,6 +168,9 @@ async def post_spade(request: web.Request) -> web.Response:
     state: MockState = request.app["state"]
     if not _is_authorized(request, state):
         return web.json_response({"error": "unauthorized"}, status=401)
+    if not _has_required_client_headers(request, state):
+        return web.json_response({"error": "missing client headers"}, status=400)
+
     username = _username(request)
     payload = await request.json()
     if not isinstance(payload, list) or not payload:
@@ -137,6 +178,7 @@ async def post_spade(request: web.Request) -> web.Response:
     event = payload[0]
     if event.get("event") != "minute-watched":
         return web.json_response({"error": "invalid event"}, status=400)
+
     props = event.get("properties", {})
     required = {"broadcast_id", "channel", "channel_id", "live", "player", "user_id"}
     if not required.issubset(props.keys()):

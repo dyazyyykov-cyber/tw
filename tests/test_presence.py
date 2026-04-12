@@ -44,4 +44,9 @@ async def test_presence_minute_watched_loop(running_mock_server):
     await asyncio.wait_for(task, timeout=2)
 
     assert state.minute_watched_count >= 2
+    payloads = running_mock_server["app"]["state"].spade_payloads_by_user[account.username]
+    assert payloads
+    props = payloads[-1]["properties"]
+    assert props["player"] == "site"
+    assert props["user_id"] == "u-01"
     await platform_client.close()

@@ -10,14 +10,20 @@ class ChannelInfo(BaseModel):
 
 class StreamInfo(BaseModel):
     stream_id: str | None
-    is_live: bool
     broadcast_id: str | None = None
+    is_live: bool
     title: str | None = None
     game_id: str | None = None
     game_name: str | None = None
     started_at: str | None = None
+    viewers_count: int | None = None
 
 
 class PlaybackAccessToken(BaseModel):
     signature: str
     value: str
+
+
+class ViewerIdentity(BaseModel):
+    login: str
+    user_id: str

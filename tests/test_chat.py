@@ -91,3 +91,20 @@ async def test_chat_service_reconnects_on_join_failure(running_mock_server):
     await asyncio.wait_for(task, timeout=2)
 
     assert app_state.ws_connections_opened >= 2
+
+
+@pytest.mark.asyncio
+async def test_chat_irc_auth_failure(running_mock_server):
+    client = ChatClient(running_mock_server["ws"], "viewer01", "wrong", "irc_ws")
+    await client.connect()
+    with pytest.raises(RuntimeError):
+        await client.authenticate()
+    await client.close()
+
+
+def test_chat_client_irc_parser_handles_tags_prefix_and_trailing():
+    raw = "@badge-info=;badges= :nick!nick@localhost PRIVMSG #room :hello there\r\n"
+    env = ChatClient._decode_irc(raw)
+    assert env.command == "PRIVMSG"
+    assert env.params == ["#room", "hello there"]
+    assert env.tags["badges"] == ""

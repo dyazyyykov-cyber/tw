@@ -37,6 +37,11 @@ async def test_http_client_reuses_persistent_session(running_mock_server):
     channel = await client.resolve_channel("demo_channel")
     stream = await client.resolve_stream(channel)
     assert stream.is_live is True
+    assert stream.broadcast_id == stream.stream_id
+
+    watch = await client.ensure_watch_session()
+    assert watch.user_id == "u-01"
+    assert watch.client_session_id
 
     assert id(client._session) == sid
     await client.close()
@@ -86,4 +91,29 @@ async def test_http_client_cookie_auth_mode(running_mock_server):
     await client.open()
 
     assert await client.bootstrap()
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_http_client_watch_event_uses_required_headers(running_mock_server):
+    cfg = _cfg(running_mock_server)
+    account = AccountConfig(username="viewer01", access_token="token-1")
+    client = HttpPlatformClient(
+        running_mock_server["http"],
+        cfg.platform.client_id,
+        account,
+        cfg.auth,
+        cfg.platform.endpoints,
+        cfg.platform.gql_operations,
+    )
+    await client.open()
+    assert await client.bootstrap()
+
+    channel = await client.resolve_channel("demo_channel")
+    stream = await client.resolve_stream(channel)
+    await client.send_minute_watched(channel, stream)
+
+    events = running_mock_server["app"]["state"].auth_validate_events
+    with_client = [e for e in events if e["client_session"] and e["device_id"]]
+    assert with_client
     await client.close()
