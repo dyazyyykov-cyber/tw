@@ -5,7 +5,7 @@ from typing import Any
 
 import aiohttp
 
-from app.config import AuthSettings, EndpointPaths
+from app.config import AuthSettings, EndpointPaths, GraphQLOperations
 from app.models.account import AccountConfig
 from app.models.stream import ChannelInfo, StreamInfo
 
@@ -21,46 +21,47 @@ class PlatformClient(abc.ABC):
     async def bootstrap(self) -> bool: ...
 
     @abc.abstractmethod
-    async def resolve_channel(self, channel_name: str, room_name: str) -> ChannelInfo: ...
+    async def resolve_channel(self, channel_login: str) -> ChannelInfo: ...
 
     @abc.abstractmethod
-    async def resolve_stream(self, channel_id: str) -> StreamInfo: ...
+    async def resolve_stream(self, channel: ChannelInfo) -> StreamInfo: ...
 
     @abc.abstractmethod
-    async def send_heartbeat(self, channel: ChannelInfo, stream: StreamInfo) -> dict[str, Any]: ...
+    async def send_minute_watched(self, channel: ChannelInfo, stream: StreamInfo) -> dict[str, Any]: ...
 
 
 class HttpPlatformClient(PlatformClient):
-    """Per-account HTTP client with persistent session and auth bootstrap."""
+    """Per-account Twitch-like HTTP client using validate/refresh + GQL + watch event."""
 
     def __init__(
         self,
         base_http_url: str,
+        client_id: str,
         account: AccountConfig,
         auth: AuthSettings,
         endpoints: EndpointPaths,
+        gql_operations: GraphQLOperations,
         timeout: float = 10,
     ) -> None:
         self.base_http_url = base_http_url.rstrip("/")
+        self.client_id = client_id
         self.account = account
         self.auth = auth
         self.endpoints = endpoints
+        self.gql_operations = gql_operations
         self.timeout = timeout
         self._session: aiohttp.ClientSession | None = None
 
     async def open(self) -> None:
         if self._session and not self._session.closed:
             return
-        jar = aiohttp.CookieJar(unsafe=True)
         self._session = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=self.timeout),
-            cookie_jar=jar,
+            cookie_jar=aiohttp.CookieJar(unsafe=True),
             headers=self._base_headers(),
         )
         if self.account.session_cookie:
-            self._session.cookie_jar.update_cookies(
-                {self.auth.cookie_name: self.account.session_cookie}
-            )
+            self._session.cookie_jar.update_cookies({self.auth.cookie_name: self.account.session_cookie})
 
     async def close(self) -> None:
         if self._session and not self._session.closed:
@@ -77,8 +78,14 @@ class HttpPlatformClient(PlatformClient):
         return self.account.access_token
 
     def _base_headers(self) -> dict[str, str]:
+        headers = {
+            "Client-Id": self.client_id,
+            self.auth.username_header_name: self.account.username,
+        }
+        if self.account.device_id:
+            headers[self.auth.device_id_header_name] = self.account.device_id
+
         token = self._auth_token()
-        headers = {self.auth.username_header_name: self.account.username}
         if self.auth.mode == "cookie":
             if self.account.session_cookie:
                 headers["Cookie"] = f"{self.auth.cookie_name}={self.account.session_cookie}"
@@ -86,83 +93,102 @@ class HttpPlatformClient(PlatformClient):
             headers[self.auth.header_name] = f"{self.auth.token_prefix}{token}"
         return headers
 
-    async def _post_json(self, path: str, payload: dict[str, Any]) -> aiohttp.ClientResponse:
-        session = self._require_session()
-        return await session.post(f"{self.base_http_url}{path}", json=payload)
-
     async def bootstrap(self) -> bool:
-        session = self._require_session()
-        payload: dict[str, Any] = {"device_id": self.account.device_id}
-        async with session.post(
-            f"{self.base_http_url}{self.endpoints.auth_validate}", json=payload
-        ) as resp:
-            if resp.status == 200:
-                return True
-
+        if await self._validate_auth():
+            return True
         if not self.account.refresh_token:
             return False
+        if not await self._refresh_auth():
+            return False
+        return await self._validate_auth()
 
-        refresh_payload = {
-            "refresh_token": self.account.refresh_token,
-            "device_id": self.account.device_id,
-        }
-        async with session.post(
-            f"{self.base_http_url}{self.endpoints.auth_refresh}", json=refresh_payload
-        ) as refresh_resp:
-            if refresh_resp.status != 200:
-                return False
-            refreshed = await refresh_resp.json()
-
-        new_token = refreshed.get("access_token")
-        new_cookie = refreshed.get("session_cookie")
-        if new_token:
-            self.account.access_token = str(new_token)
-        if new_cookie:
-            self.account.session_cookie = str(new_cookie)
-            session.cookie_jar.update_cookies({self.auth.cookie_name: self.account.session_cookie})
-
-        session.headers.clear()
-        session.headers.update(self._base_headers())
-
-        async with session.post(
-            f"{self.base_http_url}{self.endpoints.auth_validate}", json=payload
-        ) as resp:
+    async def _validate_auth(self) -> bool:
+        session = self._require_session()
+        async with session.get(f"{self.base_http_url}{self.endpoints.auth_validate}") as resp:
             return resp.status == 200
 
-    async def resolve_channel(self, channel_name: str, room_name: str) -> ChannelInfo:
+    async def _refresh_auth(self) -> bool:
         session = self._require_session()
-        path = self.endpoints.channel_lookup.format(channel_name=channel_name)
-        async with session.get(f"{self.base_http_url}{path}", params={"room": room_name}) as resp:
-            resp.raise_for_status()
-            return ChannelInfo.model_validate(await resp.json())
+        payload: dict[str, str] = {
+            "grant_type": "refresh_token",
+            "refresh_token": self.account.refresh_token or "",
+        }
+        if self.account.device_id:
+            payload["device_id"] = self.account.device_id
+        async with session.post(f"{self.base_http_url}{self.endpoints.auth_refresh}", json=payload) as resp:
+            if resp.status != 200:
+                return False
+            refreshed = await resp.json()
 
-    async def resolve_stream(self, channel_id: str) -> StreamInfo:
+        access = refreshed.get("access_token")
+        cookie = refreshed.get("session_cookie")
+        if access:
+            self.account.access_token = str(access)
+        if cookie:
+            self.account.session_cookie = str(cookie)
+            session.cookie_jar.update_cookies({self.auth.cookie_name: self.account.session_cookie})
+        session.headers.clear()
+        session.headers.update(self._base_headers())
+        return True
+
+    async def _gql(self, operation_name: str, variables: dict[str, Any]) -> dict[str, Any]:
         session = self._require_session()
-        path = self.endpoints.stream_lookup.format(channel_id=channel_id)
-        async with session.get(f"{self.base_http_url}{path}") as resp:
+        payload = {"operationName": operation_name, "variables": variables}
+        async with session.post(f"{self.base_http_url}{self.endpoints.gql}", json=payload) as resp:
             resp.raise_for_status()
-            return StreamInfo.model_validate(await resp.json())
+            body = await resp.json()
+        if "data" not in body:
+            raise RuntimeError(f"gql response missing data for {operation_name}")
+        return body["data"]
 
-    async def send_heartbeat(self, channel: ChannelInfo, stream: StreamInfo) -> dict[str, Any]:
+    async def resolve_channel(self, channel_login: str) -> ChannelInfo:
+        data = await self._gql(self.gql_operations.resolve_channel, {"login": channel_login})
+        user = data.get("userOrError") or {}
+        user_id = user.get("id")
+        if not user_id:
+            raise RuntimeError(f"channel not found for login={channel_login}")
+        return ChannelInfo(
+            broadcaster_id=str(user_id),
+            channel_login=str(user.get("login", channel_login)),
+            display_name=str(user.get("displayName", channel_login)),
+            chat_room_id=str(user.get("channel", {}).get("id", user_id)),
+        )
+
+    async def resolve_stream(self, channel: ChannelInfo) -> StreamInfo:
+        data = await self._gql(
+            self.gql_operations.resolve_stream,
+            {"channelID": channel.broadcaster_id, "login": channel.channel_login},
+        )
+        stream = data.get("stream")
+        if not stream:
+            return StreamInfo(stream_id=None, is_live=False)
+        return StreamInfo(
+            stream_id=str(stream.get("id")),
+            broadcast_id=str(stream.get("id")),
+            is_live=True,
+            title=str(stream.get("title", "")) or None,
+            game_name=(stream.get("game") or {}).get("name"),
+            started_at=stream.get("startedAt"),
+        )
+
+    async def send_minute_watched(self, channel: ChannelInfo, stream: StreamInfo) -> dict[str, Any]:
+        if not stream.stream_id:
+            raise RuntimeError("cannot send minute watched without live stream id")
         session = self._require_session()
         payload = {
-            "channel_id": channel.channel_id,
+            "channel_id": channel.broadcaster_id,
             "stream_id": stream.stream_id,
-            "broadcast_id": stream.broadcast_id,
+            "channel_login": channel.channel_login,
         }
-        async with session.post(
-            f"{self.base_http_url}{self.endpoints.heartbeat}", json=payload
-        ) as resp:
+        async with session.post(f"{self.base_http_url}{self.endpoints.watch_event}", json=payload) as resp:
             resp.raise_for_status()
             return await resp.json()
 
 
 class MockPlatformClient(PlatformClient):
-    """In-memory fallback adapter primarily for unit tests."""
-
     def __init__(self, account: AccountConfig):
         self.account = account
-        self.heartbeats: dict[str, int] = {}
+        self.events: dict[str, int] = {}
 
     async def open(self) -> None:
         return
@@ -173,16 +199,17 @@ class MockPlatformClient(PlatformClient):
     async def bootstrap(self) -> bool:
         return bool(self.account.access_token)
 
-    async def resolve_channel(self, channel_name: str, room_name: str) -> ChannelInfo:
+    async def resolve_channel(self, channel_login: str) -> ChannelInfo:
         return ChannelInfo(
-            channel_id=f"chan-{channel_name}", channel_name=channel_name, room_name=room_name
+            broadcaster_id=f"uid-{channel_login}",
+            channel_login=channel_login,
+            display_name=channel_login,
+            chat_room_id=f"room-{channel_login}",
         )
 
-    async def resolve_stream(self, channel_id: str) -> StreamInfo:
-        return StreamInfo(
-            stream_id=f"stream-{channel_id}", broadcast_id=f"broadcast-{channel_id}", is_live=True
-        )
+    async def resolve_stream(self, channel: ChannelInfo) -> StreamInfo:
+        return StreamInfo(stream_id=f"stream-{channel.broadcaster_id}", broadcast_id=None, is_live=True)
 
-    async def send_heartbeat(self, channel: ChannelInfo, stream: StreamInfo) -> dict[str, Any]:
-        self.heartbeats[self.account.username] = self.heartbeats.get(self.account.username, 0) + 1
-        return {"ok": True, "count": self.heartbeats[self.account.username]}
+    async def send_minute_watched(self, channel: ChannelInfo, stream: StreamInfo) -> dict[str, Any]:
+        self.events[self.account.username] = self.events.get(self.account.username, 0) + 1
+        return {"ok": True, "count": self.events[self.account.username]}

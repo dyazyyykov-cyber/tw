@@ -11,55 +11,49 @@ from app.models.account import AccountConfig
 
 
 class EndpointPaths(BaseModel):
-    auth_validate: str = "/auth/validate"
-    auth_refresh: str = "/auth/refresh"
-    channel_lookup: str = "/channels/{channel_name}"
-    stream_lookup: str = "/streams/{channel_id}"
-    heartbeat: str = "/presence/heartbeat"
+    auth_validate: str = "/oauth2/validate"
+    auth_refresh: str = "/oauth2/token"
+    gql: str = "/gql"
+    watch_event: str = "/watch/minute-watched"
+
+
+class GraphQLOperations(BaseModel):
+    resolve_channel: str = "ChannelShell"
+    resolve_stream: str = "PlaybackAccessToken"
 
 
 class PlatformSettings(BaseModel):
     base_http_url: HttpUrl
     base_ws_url: str
-    channel_name: str
+    channel_login: str
     room_name: str
+    client_id: str = "kimne78kx3ncx6brgo4mv6wki5h1ko"
     endpoints: EndpointPaths = Field(default_factory=EndpointPaths)
+    gql_operations: GraphQLOperations = Field(default_factory=GraphQLOperations)
 
 
 class AuthSettings(BaseModel):
     mode: Literal["bearer_token", "cookie"] = "bearer_token"
     header_name: str = "Authorization"
-    token_prefix: str = "Bearer "
-    cookie_name: str = "session"
-    username_header_name: str = "X-Username"
+    token_prefix: str = "OAuth "
+    cookie_name: str = "auth-token"
+    username_header_name: str = "X-Viewer-Login"
+    device_id_header_name: str = "X-Device-Id"
 
 
 class PresenceSettings(BaseModel):
     enabled: bool = True
-    heartbeat_interval_seconds: int = Field(default=60, ge=5)
-    resolve_stream_before_start: bool = True
+    watch_interval_seconds: int = Field(default=60, ge=5)
+    offline_poll_interval_seconds: int = Field(default=30, ge=5)
     stop_when_offline: bool = False
-
-
-class ChatProtocolSettings(BaseModel):
-    type_field: str = "type"
-    auth_type: str = "auth"
-    auth_ok_type: str = "auth_ok"
-    join_type: str = "join"
-    join_ok_type: str = "join_ok"
-    send_type: str = "send"
-    message_type: str = "message"
-    username_field: str = "username"
-    token_field: str = "token"
-    room_field: str = "room"
-    text_field: str = "text"
 
 
 class ChatSettings(BaseModel):
     enabled: bool = True
+    transport_mode: Literal["irc_ws", "json_ws_mock"] = "irc_ws"
     canned_messages: list[str] = Field(default_factory=list)
     send_interval_seconds: int = Field(default=30, ge=1)
-    protocol: ChatProtocolSettings = Field(default_factory=ChatProtocolSettings)
+    join_timeout_seconds: int = Field(default=5, ge=1)
 
 
 class RuntimeSettings(BaseModel):

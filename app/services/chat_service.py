@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from app.clients.chat_client import ChatClient, ChatProtocol
+from app.clients.chat_client import ChatClient
 from app.config import PlatformConfig
 from app.models.account import AccountConfig
 from app.models.runtime import AccountRuntimeState
@@ -25,22 +25,21 @@ class ChatService:
         )
 
         while not stop_event.is_set():
-            protocol = ChatProtocol(self.config.chat.protocol)
-            chat_token = (
-                account.session_cookie
-                if self.config.auth.mode == "cookie"
-                else account.access_token
-            )
+            token = account.session_cookie if self.config.auth.mode == "cookie" else account.access_token
             client = ChatClient(
-                self.config.platform.base_ws_url, account.username, chat_token, protocol
+                self.config.platform.base_ws_url,
+                account.username,
+                token,
+                self.config.chat.transport_mode,
             )
             outgoing: asyncio.Queue[str | None] = asyncio.Queue(maxsize=100)
             try:
                 await client.connect()
-                auth_ack = await client.authenticate()
-                protocol.validate_auth_ack(auth_ack)
-                join_ack = await client.join(self.config.platform.room_name)
-                protocol.validate_join_ack(join_ack, self.config.platform.room_name)
+                await client.authenticate()
+                await client.join(
+                    self.config.platform.room_name,
+                    timeout=self.config.chat.join_timeout_seconds,
+                )
                 state.connected_chat = True
                 backoff.reset()
                 await self._run_connected(client, outgoing, stop_event, account.username)
@@ -50,7 +49,7 @@ class ChatService:
                 if stop_event.is_set():
                     return
                 delay = backoff.next_delay()
-                self.logger.warning("Chat loop error; retrying in %.1fs: %s", delay, exc)
+                self.logger.warning("chat failure; reconnect in %.1fs: %s", delay, exc)
                 await asyncio.sleep(delay)
             finally:
                 state.connected_chat = False
@@ -80,21 +79,10 @@ class ChatService:
 
     async def _receiver(self, client: ChatClient, stop_event: asyncio.Event, username: str) -> None:
         while not stop_event.is_set():
-            payload = await client.recv_payload(timeout=0.5)
-            if payload is None:
+            msg = await client.recv_message(timeout=0.5)
+            if msg is None:
                 continue
-            try:
-                msg = client.parse_incoming(payload)
-            except RuntimeError as exc:
-                self.logger.warning(
-                    "Ignoring malformed chat payload for %s: %s",
-                    username,
-                    exc,
-                    extra={"account": username},
-                )
-                continue
-            if msg is not None:
-                self.logger.info("chat<%s> %s", msg.username, msg.text, extra={"account": username})
+            self.logger.info("chat<%s> %s", msg.username, msg.text, extra={"account": username})
 
     async def _run_connected(
         self,

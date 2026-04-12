@@ -19,7 +19,7 @@ def test_load_config(tmp_path):
 platform:
   base_http_url: "http://localhost:8080"
   base_ws_url: "ws://localhost:8080/ws/chat"
-  channel_name: "demo_channel"
+  channel_login: "demo_channel"
   room_name: "demo_channel"
 """
     )

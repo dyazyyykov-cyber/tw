@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-
 from aiohttp import WSMsgType, web
 
 from mock_server.state import MockState
@@ -21,51 +19,49 @@ async def ws_chat(request: web.Request) -> web.WebSocketResponse:
         if msg.type != WSMsgType.TEXT:
             continue
 
-        payload = json.loads(msg.data)
-        ptype = payload.get("type")
-
-        if ptype == "auth":
-            candidate = payload.get("username", "")
-            token = payload.get("token", "")
-            valid = (
-                state.valid_tokens.get(candidate) == token
-                or state.valid_cookies.get(candidate) == token
-            )
+        text = msg.data.strip()
+        if text.startswith("PASS "):
+            token = text.removeprefix("PASS ").strip().removeprefix("oauth:")
+            request["token"] = token
+            continue
+        if text.startswith("NICK "):
+            username = text.removeprefix("NICK ").strip()
+            token = request.get("token", "")
+            valid = state.valid_tokens.get(username) == token or state.valid_cookies.get(username) == token
             if not valid:
-                await ws.send_json({"type": "auth_error"})
+                await ws.send_str(":tmi.twitch.tv NOTICE * :Login authentication failed\r\n")
                 await ws.close()
                 break
-            username = candidate
             authenticated = True
-            await ws.send_json({"type": "auth_ok"})
-
-        elif ptype == "join":
+            await ws.send_str(f":tmi.twitch.tv 001 {username} :Welcome, GLHF!\r\n")
+            continue
+        if text.startswith("CAP REQ"):
+            await ws.send_str(":tmi.twitch.tv CAP * ACK :twitch.tv/tags twitch.tv/commands\r\n")
+            continue
+        if text.startswith("JOIN #"):
             if not authenticated:
-                await ws.send_json({"type": "join_error", "error": "unauthorized"})
                 await ws.close()
                 break
             if state.fail_join_attempts_by_user.get(username, 0) > 0:
                 state.fail_join_attempts_by_user[username] -= 1
-                await ws.send_json({"type": "join_error", "error": "join_failed"})
                 await ws.close()
                 break
-            room = payload.get("room", "")
+            room = text.removeprefix("JOIN #").strip()
             state.room_members[room].add(username)
-            await ws.send_json({"type": "join_ok", "room": room})
-
-        elif ptype == "send":
+            await ws.send_str(f":{username}!{username}@localhost JOIN #{room}\r\n")
+            continue
+        if text.startswith("PRIVMSG #"):
             if not authenticated:
-                await ws.send_json({"type": "send_error", "error": "unauthorized"})
                 await ws.close()
                 break
-            data = {
-                "type": "message",
-                "room": payload.get("room", room),
-                "username": username,
-                "text": payload.get("text", ""),
-            }
-            state.chat_messages.append(data)
-            await ws.send_json(data)
+            prefix, _, payload = text.partition(" :")
+            room_name = prefix.removeprefix("PRIVMSG #").strip()
+            chat = payload.strip()
+            state.chat_messages.append({"username": username, "room": room_name, "text": chat})
+            await ws.send_str(f":{username}!{username}@localhost PRIVMSG #{room_name} :{chat}\r\n")
+            continue
+        if text.startswith("PONG"):
+            continue
 
     if room and username in state.room_members[room]:
         state.room_members[room].remove(username)

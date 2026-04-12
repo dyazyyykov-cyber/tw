@@ -1,47 +1,40 @@
 platform:
   base_http_url: "http://localhost:8080"
   base_ws_url: "ws://localhost:8080/ws/chat"
-  channel_name: "demo_channel"
+  channel_login: "demo_channel"
   room_name: "demo_channel"
+  client_id: "your-client-id"
   endpoints:
-    auth_validate: "/auth/validate"
-    auth_refresh: "/auth/refresh"
-    channel_lookup: "/channels/{channel_name}"
-    stream_lookup: "/streams/{channel_id}"
-    heartbeat: "/presence/heartbeat"
+    auth_validate: "/oauth2/validate"
+    auth_refresh: "/oauth2/token"
+    gql: "/gql"
+    watch_event: "/watch/minute-watched"
+  gql_operations:
+    resolve_channel: "ChannelShell"
+    resolve_stream: "PlaybackAccessToken"
 
 auth:
   mode: "bearer_token"
   header_name: "Authorization"
-  token_prefix: "Bearer "
-  cookie_name: "session"
-  username_header_name: "X-Username"
+  token_prefix: "OAuth "
+  cookie_name: "auth-token"
+  username_header_name: "X-Viewer-Login"
+  device_id_header_name: "X-Device-Id"
 
 presence:
   enabled: true
-  heartbeat_interval_seconds: 60
-  resolve_stream_before_start: true
+  watch_interval_seconds: 60
+  offline_poll_interval_seconds: 30
   stop_when_offline: false
 
 chat:
   enabled: true
+  transport_mode: "irc_ws"
   send_interval_seconds: 30
+  join_timeout_seconds: 5
   canned_messages:
     - "hello"
     - "nice stream"
-    - "great demo"
-  protocol:
-    type_field: "type"
-    auth_type: "auth"
-    auth_ok_type: "auth_ok"
-    join_type: "join"
-    join_ok_type: "join_ok"
-    send_type: "send"
-    message_type: "message"
-    username_field: "username"
-    token_field: "token"
-    room_field: "room"
-    text_field: "text"
 
 runtime:
   concurrent_accounts_limit: 20
