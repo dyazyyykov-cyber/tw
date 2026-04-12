@@ -93,8 +93,8 @@ def test_multi_account_isolation_and_failure_containment(running_mock_server):
 def test_multi_account_cookie_auth_keeps_per_account_state(running_mock_server):
     async def scenario():
         cfg = _cfg(running_mock_server, auth={"mode": "cookie"})
-        account1 = AccountConfig(username="viewer01", access_token="ignored", session_cookie="cookie-1")
-        account2 = AccountConfig(username="viewer02", access_token="ignored", session_cookie="cookie-2")
+        account1 = AccountConfig(username="viewer01", access_token=None, session_cookie="cookie-1")
+        account2 = AccountConfig(username="viewer02", access_token=None, session_cookie="cookie-2")
 
         runtime1 = AccountRuntime(account1, cfg, _client(running_mock_server, cfg, account1))
         runtime2 = AccountRuntime(account2, cfg, _client(running_mock_server, cfg, account2))

@@ -1,8 +1,12 @@
 import socket
+import sys
 import threading
+from pathlib import Path
 
 import pytest
 from aiohttp import web
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from mock_server.server import create_app
 

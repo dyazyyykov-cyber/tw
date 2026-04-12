@@ -106,3 +106,21 @@ def load_platform_config(path: str | Path) -> PlatformConfig:
     with Path(path).open("r", encoding="utf-8") as f:
         data = yaml.safe_load(f)
     return PlatformConfig.model_validate(data)
+
+
+def validate_accounts(accounts: list[AccountConfig], config: PlatformConfig) -> None:
+    for account in accounts:
+        if config.auth.mode == "cookie":
+            if not account.session_cookie:
+                raise ValueError(
+                    f"account '{account.username}' must include session_cookie in cookie mode"
+                )
+            continue
+
+        if account.access_token:
+            continue
+        if account.refresh_token:
+            continue
+        raise ValueError(
+            f"account '{account.username}' must include access_token or refresh_token in bearer_token mode"
+        )

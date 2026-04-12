@@ -85,7 +85,7 @@ def test_http_client_cookie_auth_mode(running_mock_server):
                 "auth": {"mode": "cookie"},
             }
         )
-        account = AccountConfig(username="viewer01", access_token="ignored", session_cookie="cookie-1")
+        account = AccountConfig(username="viewer01", access_token=None, session_cookie="cookie-1")
         client = HttpPlatformClient(
             running_mock_server["http"],
             cfg.platform.client_id,
@@ -154,6 +154,52 @@ def test_http_client_auto_refreshes_after_401_during_runtime(running_mock_server
         channel = await client.resolve_channel("demo_channel")
         assert channel.broadcaster_id == "channel-demo-1"
         assert account.access_token == "token-1"
+        await client.close()
+
+    import asyncio
+
+    asyncio.run(scenario())
+
+
+def test_http_client_request_json_handles_non_json_error_body(running_mock_server):
+    async def scenario():
+        cfg = _cfg(running_mock_server)
+        account = AccountConfig(username="viewer01", access_token="token-1", refresh_token="refresh-1")
+        client = HttpPlatformClient(
+            running_mock_server["http"],
+            cfg.platform.client_id,
+            account,
+            cfg.auth,
+            cfg.platform.endpoints,
+            cfg.platform.gql_operations,
+        )
+        await client.open()
+        status, body = await client._request_json("GET", "/debug/plain-error")
+        assert status == 502
+        assert body == "upstream failed"
+        await client.close()
+
+    import asyncio
+
+    asyncio.run(scenario())
+
+
+def test_http_client_request_json_handles_empty_error_body(running_mock_server):
+    async def scenario():
+        cfg = _cfg(running_mock_server)
+        account = AccountConfig(username="viewer01", access_token="token-1", refresh_token="refresh-1")
+        client = HttpPlatformClient(
+            running_mock_server["http"],
+            cfg.platform.client_id,
+            account,
+            cfg.auth,
+            cfg.platform.endpoints,
+            cfg.platform.gql_operations,
+        )
+        await client.open()
+        status, body = await client._request_json("GET", "/debug/empty-error")
+        assert status == 503
+        assert body is None
         await client.close()
 
     import asyncio

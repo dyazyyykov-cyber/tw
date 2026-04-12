@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import abc
+import json
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -94,7 +95,7 @@ class HttpPlatformClient(PlatformClient):
         return self._session
 
     def _auth_token(self) -> str:
-        return self.account.access_token
+        return self.account.access_token or ""
 
     def _base_headers(self) -> dict[str, str]:
         headers = {
@@ -155,11 +156,11 @@ class HttpPlatformClient(PlatformClient):
         return self._watch_session
 
     async def _validate_auth(self) -> ViewerIdentity | None:
-        session = self._require_session()
-        async with session.get(f"{self.base_http_url}{self.endpoints.auth_validate}") as resp:
-            if resp.status != 200:
-                return None
-            body = await resp.json()
+        status, body = await self._request_json(
+            "GET", self.endpoints.auth_validate, refresh_on_unauthorized=False
+        )
+        if status != 200 or not isinstance(body, dict):
+            return None
         login = body.get("login")
         user_id = body.get("user_id")
         if login and user_id:
@@ -173,16 +174,19 @@ class HttpPlatformClient(PlatformClient):
             return await self._refresh_auth_unlocked()
 
     async def _refresh_auth_unlocked(self) -> bool:
-        session = self._require_session()
         payload: dict[str, str] = {
             "grant_type": "refresh_token",
             "refresh_token": self.account.refresh_token or "",
             "client_id": self.client_id,
         }
-        async with session.post(f"{self.base_http_url}{self.endpoints.auth_refresh}", data=payload) as resp:
-            if resp.status != 200:
-                return False
-            refreshed = await resp.json()
+        status, refreshed = await self._request_json(
+            "POST",
+            self.endpoints.auth_refresh,
+            data_payload=payload,
+            refresh_on_unauthorized=False,
+        )
+        if status != 200 or not isinstance(refreshed, dict):
+            return False
 
         access = refreshed.get("access_token")
         if not access:
@@ -192,11 +196,28 @@ class HttpPlatformClient(PlatformClient):
         cookie = refreshed.get("session_cookie")
         if cookie:
             self.account.session_cookie = str(cookie)
+            session = self._require_session()
             session.cookie_jar.update_cookies({self.auth.cookie_name: self.account.session_cookie})
 
+        session = self._require_session()
         session.headers.clear()
         session.headers.update(self._base_headers())
         return True
+
+    async def _read_response_body(self, resp: aiohttp.ClientResponse) -> Any:
+        raw_text = await resp.text()
+        if not raw_text:
+            return None
+        content_type = (resp.headers.get("Content-Type") or "").lower()
+        if "json" in content_type:
+            try:
+                return json.loads(raw_text)
+            except json.JSONDecodeError:
+                return {"raw_text": raw_text}
+        try:
+            return json.loads(raw_text)
+        except json.JSONDecodeError:
+            return raw_text
 
     async def _request_json(
         self,
@@ -216,7 +237,7 @@ class HttpPlatformClient(PlatformClient):
 
         async with session.request(method, f"{self.base_http_url}{path}", **kwargs) as resp:
             status = resp.status
-            body = await resp.json()
+            body = await self._read_response_body(resp)
 
         if status == 401 and refresh_on_unauthorized and self.account.refresh_token:
             refreshed = await self._refresh_auth()
@@ -240,7 +261,13 @@ class HttpPlatformClient(PlatformClient):
         }
         status, body = await self._request_json("POST", self.endpoints.gql, json_payload=payload)
         if status != 200:
-            raise RuntimeError(f"gql {operation.operation_name} failed with status {status}")
+            raise RuntimeError(
+                f"gql {operation.operation_name} failed with status {status}: {body!r}"
+            )
+        if not isinstance(body, dict):
+            raise RuntimeError(
+                f"gql {operation.operation_name} expected JSON object response, got: {body!r}"
+            )
         if body.get("errors"):
             raise RuntimeError(f"gql {operation.operation_name} errors: {body['errors']}")
         data = body.get("data")
@@ -348,7 +375,7 @@ class HttpPlatformClient(PlatformClient):
 
         status, body = await self._request_json("POST", self.endpoints.spade, json_payload=payload)
         if status != 200:
-            raise RuntimeError(f"spade failed with status {status}")
+            raise RuntimeError(f"spade failed with status {status}: {body!r}")
         return body
 
 

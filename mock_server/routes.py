@@ -189,8 +189,18 @@ async def post_spade(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "count": state.minute_watched_events[username]})
 
 
+async def debug_plain_error(_: web.Request) -> web.Response:
+    return web.Response(status=502, text="upstream failed", content_type="text/plain")
+
+
+async def debug_empty_error(_: web.Request) -> web.Response:
+    return web.Response(status=503, body=b"")
+
+
 def setup_routes(app: web.Application) -> None:
     app.router.add_get("/oauth2/validate", auth_validate)
     app.router.add_post("/oauth2/token", auth_refresh)
     app.router.add_post("/gql", gql)
     app.router.add_post("/spade", post_spade)
+    app.router.add_get("/debug/plain-error", debug_plain_error)
+    app.router.add_get("/debug/empty-error", debug_empty_error)
