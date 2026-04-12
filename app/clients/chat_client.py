@@ -13,6 +13,8 @@ from app.models.message import ChatMessage
 
 @dataclass(slots=True)
 class ChatEnvelope:
+    tags: dict[str, str]
+    prefix: str | None
     command: str
     params: list[str]
     raw: str
@@ -35,7 +37,7 @@ class ChatClient:
             await conn.send(f"PASS oauth:{self.token}\r\n")
             await conn.send(f"NICK {self.username}\r\n")
             await conn.send("CAP REQ :twitch.tv/tags twitch.tv/commands\r\n")
-            await self._wait_irc_welcome()
+            await self._wait_irc_auth_result()
             return
         await conn.send(json.dumps({"type": "auth", "username": self.username, "token": self.token}))
         ack = await self.wait_for_raw()
@@ -47,7 +49,7 @@ class ChatClient:
         conn = self._require_conn()
         if self.transport_mode == "irc_ws":
             await conn.send(f"JOIN #{room}\r\n")
-            await self._wait_for_irc_command("JOIN", timeout=timeout)
+            await self._wait_for_irc_join(room, timeout=timeout)
             return
         await conn.send(json.dumps({"type": "join", "room": room}))
         ack = self._decode_json(await self.wait_for_raw(timeout=timeout))
@@ -69,12 +71,13 @@ class ChatClient:
             env = self._decode_irc(raw)
             if env.command == "PING":
                 conn = self._require_conn()
-                await conn.send("PONG :tmi.twitch.tv\r\n")
+                nonce = env.params[-1] if env.params else "tmi.twitch.tv"
+                await conn.send(f"PONG :{nonce}\r\n")
                 return None
             if env.command != "PRIVMSG" or len(env.params) < 2:
                 return None
             room = env.params[0].lstrip("#")
-            return ChatMessage(username=self._nick_from_prefix(raw), room=room, text=env.params[1])
+            return ChatMessage(username=self._nick_from_prefix(env.prefix), room=room, text=env.params[1])
 
         payload = self._decode_json(raw)
         if payload.get("type") != "message":
@@ -97,7 +100,7 @@ class ChatClient:
             await self._conn.close()
             await self._conn.wait_closed()
 
-    async def _wait_irc_welcome(self, timeout: float = 5) -> None:
+    async def _wait_irc_auth_result(self, timeout: float = 5) -> None:
         deadline = asyncio.get_running_loop().time() + timeout
         while True:
             remaining = max(0.01, deadline - asyncio.get_running_loop().time())
@@ -105,19 +108,36 @@ class ChatClient:
             if raw is None:
                 raise RuntimeError("chat auth timeout")
             env = self._decode_irc(raw)
+            if env.command == "NOTICE":
+                msg = env.params[-1] if env.params else ""
+                if "authentication failed" in msg.lower() or "improperly formatted auth" in msg.lower():
+                    raise RuntimeError(f"chat auth failed: {msg}")
             if env.command in {"001", "376", "GLOBALUSERSTATE"}:
                 return
+            if env.command == "PING":
+                conn = self._require_conn()
+                nonce = env.params[-1] if env.params else "tmi.twitch.tv"
+                await conn.send(f"PONG :{nonce}\r\n")
 
-    async def _wait_for_irc_command(self, command: str, timeout: float) -> None:
+    async def _wait_for_irc_join(self, room: str, timeout: float) -> None:
         deadline = asyncio.get_running_loop().time() + timeout
+        room_name = room.lower()
         while True:
             remaining = max(0.01, deadline - asyncio.get_running_loop().time())
             raw = await self.wait_for_raw(timeout=remaining)
             if raw is None:
-                raise RuntimeError(f"chat join timeout waiting for {command}")
+                raise RuntimeError("chat join timeout")
             env = self._decode_irc(raw)
-            if env.command == command:
+            if env.command == "NOTICE":
+                msg = env.params[-1] if env.params else ""
+                if "login authentication failed" in msg.lower() or "no such channel" in msg.lower():
+                    raise RuntimeError(f"chat join failed: {msg}")
+            if env.command == "JOIN" and env.params and env.params[0].lstrip("#").lower() == room_name:
                 return
+            if env.command == "PING":
+                conn = self._require_conn()
+                nonce = env.params[-1] if env.params else "tmi.twitch.tv"
+                await conn.send(f"PONG :{nonce}\r\n")
 
     def _require_conn(self) -> ClientConnection:
         if self._conn is None:
@@ -136,29 +156,38 @@ class ChatClient:
 
     @staticmethod
     def _decode_irc(raw: str) -> ChatEnvelope:
-        line = raw.strip()
+        line = raw.strip("\r\n")
         if not line:
             raise RuntimeError("empty irc payload")
-        prefix = ""
+
+        tags: dict[str, str] = {}
+        prefix: str | None = None
+
+        if line.startswith("@"):
+            raw_tags, _, line = line.partition(" ")
+            for entry in raw_tags[1:].split(";"):
+                key, _, value = entry.partition("=")
+                tags[key] = value
+
         if line.startswith(":"):
             prefix, _, line = line[1:].partition(" ")
-        trailing = ""
+
+        trailing: str | None = None
         if " :" in line:
             line, _, trailing = line.partition(" :")
-        parts = line.split()
+
+        parts = [p for p in line.split(" ") if p]
         if not parts:
             raise RuntimeError("invalid irc payload")
         command = parts[0]
         params = parts[1:]
-        if trailing:
+        if trailing is not None:
             params.append(trailing)
-        if prefix:
-            return ChatEnvelope(command=command, params=params, raw=f":{prefix} {line}")
-        return ChatEnvelope(command=command, params=params, raw=raw)
+
+        return ChatEnvelope(tags=tags, prefix=prefix, command=command, params=params, raw=raw)
 
     @staticmethod
-    def _nick_from_prefix(raw: str) -> str:
-        if not raw.startswith(":"):
+    def _nick_from_prefix(prefix: str | None) -> str:
+        if not prefix:
             return ""
-        prefix = raw[1:].split(" ", 1)[0]
         return prefix.split("!", 1)[0]

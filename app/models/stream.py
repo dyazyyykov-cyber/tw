@@ -13,5 +13,11 @@ class StreamInfo(BaseModel):
     is_live: bool
     broadcast_id: str | None = None
     title: str | None = None
+    game_id: str | None = None
     game_name: str | None = None
     started_at: str | None = None
+
+
+class PlaybackAccessToken(BaseModel):
+    signature: str
+    value: str

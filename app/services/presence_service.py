@@ -25,6 +25,7 @@ class PresenceService:
             max_seconds=self.config.runtime.retry_max_seconds,
         )
         channel = await self.prepare_channel()
+        await self.stream_client.platform_client.ensure_watch_session()
 
         while not stop_event.is_set():
             try:

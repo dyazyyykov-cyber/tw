@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 
 @dataclass(slots=True)
@@ -10,4 +10,4 @@ class AccountRuntimeState:
     minute_watched_count: int = 0
     heartbeat_count: int = 0
     last_error: str | None = None
-    started_at: datetime = field(default_factory=lambda: datetime.now(tz=UTC))
+    started_at: datetime = field(default_factory=lambda: datetime.now(tz=timezone.utc))

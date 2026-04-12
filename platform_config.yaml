@@ -8,10 +8,17 @@ platform:
     auth_validate: "/oauth2/validate"
     auth_refresh: "/oauth2/token"
     gql: "/gql"
-    watch_event: "/watch/minute-watched"
+    spade: "/spade"
   gql_operations:
-    resolve_channel: "ChannelShell"
-    resolve_stream: "PlaybackAccessToken"
+    get_id_from_login:
+      operation_name: "GetIDFromLogin"
+      sha256_hash: "94e82a7b1e3c21e186daa73ee2afc4b8f23bade1fbbff6fe8ac133f50a2f58ca"
+    stream_info_overlay_channel:
+      operation_name: "VideoPlayerStreamInfoOverlayChannel"
+      sha256_hash: "198492e0857f6aedead9665c81c5a06d67b25b58034649687124083ff288597d"
+    playback_access_token:
+      operation_name: "PlaybackAccessToken"
+      sha256_hash: "3093517e37e4f4cb48906155bcd894150aef92617939236d2508f3375ab732ce"
 
 auth:
   mode: "bearer_token"
@@ -20,6 +27,8 @@ auth:
   cookie_name: "auth-token"
   username_header_name: "X-Viewer-Login"
   device_id_header_name: "X-Device-Id"
+  client_session_header_name: "Client-Session-Id"
+  client_version_header_name: "Client-Version"
 
 presence:
   enabled: true
@@ -34,7 +43,6 @@ chat:
   join_timeout_seconds: 5
   canned_messages:
     - "hello"
-    - "nice stream"
 
 runtime:
   concurrent_accounts_limit: 20
