@@ -10,19 +10,27 @@ async def test_mock_server_auth_gql_and_stream_with_bearer(running_mock_server):
         async with session.post(
             f"{running_mock_server['http']}/gql",
             headers=headers,
-            json={"operationName": "ChannelShell", "variables": {"login": "demo_channel"}},
+            json={
+                "operationName": "GetIDFromLogin",
+                "variables": {"login": "demo_channel"},
+                "extensions": {"persistedQuery": {"version": 1, "sha256Hash": "94e82a7b1e3c21e186daa73ee2afc4b8f23bade1fbbff6fe8ac133f50a2f58ca"}},
+            },
         ) as r:
             data = await r.json()
-            channel_id = data["data"]["userOrError"]["id"]
+            channel_id = data["data"]["user"]["id"]
             assert channel_id.startswith("channel-")
 
         async with session.post(
             f"{running_mock_server['http']}/gql",
             headers=headers,
-            json={"operationName": "PlaybackAccessToken", "variables": {"channelID": channel_id}},
+            json={
+                "operationName": "VideoPlayerStreamInfoOverlayChannel",
+                "variables": {"channel": "demo_channel"},
+                "extensions": {"persistedQuery": {"version": 1, "sha256Hash": "198492e0857f6aedead9665c81c5a06d67b25b58034649687124083ff288597d"}},
+            },
         ) as r:
             stream = await r.json()
-            assert stream["data"]["stream"]["id"].startswith("stream-")
+            assert stream["data"]["user"]["stream"]["id"].startswith("stream-")
 
 
 async def test_mock_server_auth_with_cookie(running_mock_server):

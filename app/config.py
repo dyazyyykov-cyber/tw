@@ -14,12 +14,33 @@ class EndpointPaths(BaseModel):
     auth_validate: str = "/oauth2/validate"
     auth_refresh: str = "/oauth2/token"
     gql: str = "/gql"
-    watch_event: str = "/watch/minute-watched"
+    spade: str = "/spade"
+
+
+class PersistedQuery(BaseModel):
+    operation_name: str
+    sha256_hash: str
 
 
 class GraphQLOperations(BaseModel):
-    resolve_channel: str = "ChannelShell"
-    resolve_stream: str = "PlaybackAccessToken"
+    get_id_from_login: PersistedQuery = Field(
+        default_factory=lambda: PersistedQuery(
+            operation_name="GetIDFromLogin",
+            sha256_hash="94e82a7b1e3c21e186daa73ee2afc4b8f23bade1fbbff6fe8ac133f50a2f58ca",
+        )
+    )
+    stream_info_overlay_channel: PersistedQuery = Field(
+        default_factory=lambda: PersistedQuery(
+            operation_name="VideoPlayerStreamInfoOverlayChannel",
+            sha256_hash="198492e0857f6aedead9665c81c5a06d67b25b58034649687124083ff288597d",
+        )
+    )
+    playback_access_token: PersistedQuery = Field(
+        default_factory=lambda: PersistedQuery(
+            operation_name="PlaybackAccessToken",
+            sha256_hash="3093517e37e4f4cb48906155bcd894150aef92617939236d2508f3375ab732ce",
+        )
+    )
 
 
 class PlatformSettings(BaseModel):
@@ -39,6 +60,8 @@ class AuthSettings(BaseModel):
     cookie_name: str = "auth-token"
     username_header_name: str = "X-Viewer-Login"
     device_id_header_name: str = "X-Device-Id"
+    client_session_header_name: str = "Client-Session-Id"
+    client_version_header_name: str = "Client-Version"
 
 
 class PresenceSettings(BaseModel):

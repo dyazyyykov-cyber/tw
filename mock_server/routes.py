@@ -4,6 +4,12 @@ from aiohttp import web
 
 from mock_server.state import MockState
 
+GQL_HASHES = {
+    "GetIDFromLogin": "94e82a7b1e3c21e186daa73ee2afc4b8f23bade1fbbff6fe8ac133f50a2f58ca",
+    "VideoPlayerStreamInfoOverlayChannel": "198492e0857f6aedead9665c81c5a06d67b25b58034649687124083ff288597d",
+    "PlaybackAccessToken": "3093517e37e4f4cb48906155bcd894150aef92617939236d2508f3375ab732ce",
+}
+
 
 def _username(request: web.Request) -> str:
     return request.headers.get("X-Viewer-Login", "")
@@ -46,7 +52,9 @@ async def auth_validate(request: web.Request) -> web.Response:
 
 async def auth_refresh(request: web.Request) -> web.Response:
     state: MockState = request.app["state"]
-    body = await request.json()
+    body = await request.post()
+    if body.get("grant_type") != "refresh_token":
+        return web.json_response({"status": 400}, status=400)
     access_token = state.refresh_tokens.get(body.get("refresh_token", ""))
     if not access_token:
         return web.json_response({"status": 401}, status=401)
@@ -54,11 +62,17 @@ async def auth_refresh(request: web.Request) -> web.Response:
     username = _username(request)
     if username and username in state.valid_tokens:
         state.valid_tokens[username] = access_token
-    session_cookie = state.valid_cookies.get(username) if username else None
+
     payload = {"access_token": access_token, "expires_in": 3600, "token_type": "bearer"}
-    if session_cookie:
-        payload["session_cookie"] = session_cookie
+    if username and username in state.valid_cookies:
+        payload["session_cookie"] = state.valid_cookies[username]
     return web.json_response(payload)
+
+
+def _verify_persisted(body: dict) -> bool:
+    op = body.get("operationName", "")
+    ext = body.get("extensions", {}).get("persistedQuery", {})
+    return ext.get("version") == 1 and ext.get("sha256Hash") == GQL_HASHES.get(op)
 
 
 async def gql(request: web.Request) -> web.Response:
@@ -67,36 +81,69 @@ async def gql(request: web.Request) -> web.Response:
         return web.json_response({"errors": [{"message": "unauthorized"}]}, status=401)
 
     body = await request.json()
+    if not _verify_persisted(body):
+        return web.json_response({"errors": [{"message": "invalid persisted query"}]}, status=400)
+
     operation = body.get("operationName")
     variables = body.get("variables", {})
 
-    if operation == "ChannelShell":
+    if operation == "GetIDFromLogin":
         login = variables.get("login", "")
-        channel = state.channels.get(login)
-        return web.json_response({"data": {"userOrError": channel}})
+        return web.json_response({"data": {"user": state.channels.get(login)}})
 
-    if operation == "PlaybackAccessToken":
-        channel_id = variables.get("channelID", "")
+    if operation == "VideoPlayerStreamInfoOverlayChannel":
+        login = variables.get("channel", "")
+        user = state.channels.get(login)
+        if not user:
+            return web.json_response({"data": {"user": None}})
+        channel_id = user["id"]
         is_live = state.stream_live_by_channel.get(channel_id, False)
         stream = None
         if is_live:
-            stream = {
-                "id": f"stream-{channel_id}",
-                "title": "Mock Live",
-                "startedAt": "2026-01-01T00:00:00Z",
-                "game": {"name": "MockGame"},
+            stream = {"id": f"stream-{channel_id}", "createdAt": "2026-01-01T00:00:00Z", "viewersCount": 123}
+        data = {
+            "user": {
+                "id": channel_id,
+                "login": user["login"],
+                "displayName": user["displayName"],
+                "stream": stream,
+                "broadcastSettings": {
+                    "title": "Mock Live",
+                    "game": {"id": "g-1", "name": "MockGame", "displayName": "MockGame"},
+                },
             }
-        return web.json_response({"data": {"stream": stream}})
+        }
+        return web.json_response({"data": data})
+
+    if operation == "PlaybackAccessToken":
+        login = variables.get("login", "")
+        user = state.channels.get(login)
+        token = None
+        if user and state.stream_live_by_channel.get(user["id"], False):
+            token = {"signature": "sig-mock", "value": "token-mock"}
+        return web.json_response({"data": {"streamPlaybackAccessToken": token}})
 
     return web.json_response({"errors": [{"message": "unknown operation"}]}, status=400)
 
 
-async def post_minute_watched(request: web.Request) -> web.Response:
+async def post_spade(request: web.Request) -> web.Response:
     state: MockState = request.app["state"]
     if not _is_authorized(request, state):
         return web.json_response({"error": "unauthorized"}, status=401)
     username = _username(request)
+    payload = await request.json()
+    if not isinstance(payload, list) or not payload:
+        return web.json_response({"error": "invalid payload"}, status=400)
+    event = payload[0]
+    if event.get("event") != "minute-watched":
+        return web.json_response({"error": "invalid event"}, status=400)
+    props = event.get("properties", {})
+    required = {"broadcast_id", "channel", "channel_id", "live", "player", "user_id"}
+    if not required.issubset(props.keys()):
+        return web.json_response({"error": "missing properties"}, status=400)
+
     state.minute_watched_events[username] += 1
+    state.spade_payloads_by_user[username].append(event)
     return web.json_response({"ok": True, "count": state.minute_watched_events[username]})
 
 
@@ -104,4 +151,4 @@ def setup_routes(app: web.Application) -> None:
     app.router.add_get("/oauth2/validate", auth_validate)
     app.router.add_post("/oauth2/token", auth_refresh)
     app.router.add_post("/gql", gql)
-    app.router.add_post("/watch/minute-watched", post_minute_watched)
+    app.router.add_post("/spade", post_spade)
